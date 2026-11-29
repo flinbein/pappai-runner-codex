@@ -22,7 +22,7 @@ const method = object({
   ...modelSettings,
   description:{type:'string',maxLength:255},version:{type:'string',minLength:1},doc:string,
   inputSchema:schema,outputSchema:schema,
-},['inputSchema','outputSchema'])
+})
 const methods = {type:'object',minProperties:1,maxProperties:512,propertyNames:{
   pattern:'^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$',not:{enum:['agent.getHistory','agent.interrupt','agent.sendMessage']},
 },additionalProperties:method}

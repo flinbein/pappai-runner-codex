@@ -23,7 +23,7 @@ export class AppServer {
   #serverRequests = new Set()
   #fail
 
-  constructor({executable,args,cwd,env,sessionAuth},onLoss,onTool) {
+  constructor({executable,args,cwd,env,sessionAuth},onLoss,onTool,onStderr) {
     this.#auth = sessionAuth
     this.#tool = onTool
     const child = this.#child = spawn(executable,args,{cwd,env,stdio:'pipe',windowsHide:true})
@@ -37,9 +37,8 @@ export class AppServer {
       if (!this.#closing) onLoss(error)
     }
     this.#fail = fail
-    // stderr may contain provider data. Drain it without exposing credentials,
-    // prompts or installation paths through a user-visible executor error.
-    child.stderr.resume()
+    if (onStderr) child.stderr.on('data',onStderr)
+    else child.stderr.resume()
     child.stdin.on('error',() => fail(Error('Codex input closed')))
     child.once('error',() => fail(Error('Could not launch Codex app-server')))
     child.once('exit',(code,signal) => {

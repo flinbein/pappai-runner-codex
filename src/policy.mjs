@@ -148,6 +148,31 @@ export async function rotateProfile(config, authPath, endpoint = 'https://auth.o
   }
 }
 
+export async function catalogModels(config) {
+  const spec = await namespace(config,null);
+  const client = new AppServer(spec,()=>{});
+  const deadline=setTimeout(()=>client.close(),10_000);
+  try {
+    await client.initialize({readAccount:false});
+    const models = [];
+    let cursor;
+    const cursors=new Set();
+    do {
+      const page = await client.rpc('model/list',{limit:100,...(cursor && {cursor})});
+      models.push(...page.data.filter(model=>!model.hidden));
+      cursor = page.nextCursor;
+      if (models.length > 1000 || cursors.size>=16 || cursor && cursors.has(cursor))
+        throw Error('Codex model catalog exceeds the runner limit');
+      cursors.add(cursor);
+    } while (cursor);
+    return models;
+  } finally {
+    clearTimeout(deadline);
+    await client.close();
+    await spec.cleanup();
+  }
+}
+
 export async function prepareWorker(config, job) {
   if (process.platform !== 'linux') throw new Error('Codex workers require Linux bubblewrap');
   if (!job.profileId || typeof job.appId !== 'string' || !job.appId ||

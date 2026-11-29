@@ -14,7 +14,9 @@
         "low",
         "medium",
         "high",
-        "xhigh"
+        "xhigh",
+        "max",
+        "ultra"
       ]
     },
     "developerInstructions": { "type": "string" },

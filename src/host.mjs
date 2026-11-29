@@ -194,7 +194,8 @@ class Worker {
       }
       spec = await prepare(config,this.job)
       if (this.#stopping) return
-      const client = this.#client = new AppServer(spec,error => this.stop(error.message),params => this.#tool(params))
+      const client = this.#client = new AppServer(spec,error => this.stop(error.message),params => this.#tool(params),
+        bytes => this.emit('stderr',{data:bytes.toString('base64')}))
       await client.initialize()
       if (this.#stopping) return
       const handler = this.persistent ? undefined : this.job.method

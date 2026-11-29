@@ -1,10 +1,11 @@
 import { RunnerHost } from './host.mjs'
-import { prepareWorker } from './policy.mjs'
+import { catalogModels, prepareWorker } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
 import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
 import { join } from 'node:path'
 import { CodexInstallation, runnerMethods } from './installation.mjs'
 import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
+import { templates, templateForm, generateTemplate } from './templates.mjs'
 import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 
 if (typeof process.send !== 'function') throw Error('Start the Codex runner through the pappai runner registry')
@@ -24,8 +25,24 @@ const host = new RunnerHost(config,async (config,job) => {
   const codexExecutablePath=await installation.executable()
   return prepareWorker({...config,codexExecutablePath},job)
 },send)
+let cachedModels
+async function modelChoices() {
+  if (installation.status().status!=='ready') return []
+  const path=await installation.executable()
+  if (!cachedModels || cachedModels.path!==path || cachedModels.until<Date.now()) {
+    const request=catalogModels({...config,codexExecutablePath:path}).catch(()=>[])
+    cachedModels={path,until:Date.now()+60_000,request}
+  }
+  return cachedModels.request
+}
 async function runnerCall({id,method,data}) {
   try {
+    if (method==='@template.createForm' || method==='@template.generate') {
+      const models=await modelChoices()
+      const result=method==='@template.createForm' ? templateForm(data.template,data.context,models) :
+        generateTemplate(data.template,data.formData,data.context,models)
+      return send('runnerReply',{id,result})
+    }
     if (method==='@cli.prepare') {
       const result=await prepareProfileCli(data,installation,config.runnerName)
       return send('runnerReply',{id,result})
@@ -49,6 +66,7 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,methods:runnerMethods,profileTerminalMethods})
+send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,methods:runnerMethods,profileTerminalMethods,
+  templates:templates.map(t=>({...t,readManifest:true}))})
 attachProfileMethods(config)
 void installation.start().catch(()=>{}) // getVersion and waiting workers expose the issue

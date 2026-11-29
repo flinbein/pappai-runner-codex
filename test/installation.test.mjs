@@ -103,6 +103,12 @@ test('the host announces methods and replies during bootstrap', {timeout:10000},
     });
   }
   assert.equal((await call('getVersion',{})).id,'getVersion');
+  assert.ok(ready.templates.some(t=>t.template==='persistentAgent' && t.readManifest));
+  const data={template:'persistentAgent',context:{readDenied:true}};
+  const {result:form}=await call('@template.createForm',data);
+  assert.ok(form.elements.some(e=>e.level==='warning'));
+  const {result:manifest}=await call('@template.generate',{...data,formData:form.formData});
+  assert.deepEqual(manifest.run.persistentAgent,{settings:{},executors:{mode:'persistent'}});
   assert.match((await call('@cli.prepare',{})).error,/Invalid PROFILE/);
   if (native) {
     const {result} = await call('@cli.prepare',{feature:'authorize',node:'profile-id',input:{}});
