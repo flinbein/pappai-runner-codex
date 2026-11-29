@@ -208,3 +208,77 @@ test('real Codex sends structured output format and restores a previous turn to 
     assert.match(JSON.stringify(requests[1].input),/PRIVATE-HISTORY-MARKER/)
     assert.match(JSON.stringify(requests[1].input),/continue/)
   })
+
+test('named methods deliver only their JSON and isolate concurrent assignments',async t => {
+  const h=await harness(t), {host,wait}=h.start()
+  const settings={model:'default',effort:'high',instructions:'base',
+    methods:{compute:{model:'selected',instructions:'',outputSchema:{type:'integer'}}}}
+  for (const id of ['a','b'])
+    host.receive({type:'dispatch',job:makeJob(id,{method:'compute',data:{input:id},settings})})
+  for (const id of ['a','b']) {
+    assert.equal((await wait('reply',id)).result,7)
+    await wait('exit',id)
+  }
+  const log=await h.log()
+  for (const {params} of log.filter(e=>e.method==='thread/start')) {
+    assert.equal(params.model,'selected')
+    assert.equal(params.developerInstructions,'')
+  }
+  const turns=log.filter(e=>e.method==='turn/start').map(e=>e.params)
+  assert.ok(turns.every(turn=>turn.effort==='high'))
+  assert.equal(new Set(turns.map(turn=>turn.threadId)).size,2)
+  assert.deepEqual(turns.map(turn=>turn.input).sort((a,b)=>a[0].text.localeCompare(b[0].text)),
+    ['a','b'].map(id=>[{type:'text',text:JSON.stringify({input:id})}]))
+})
+
+test('one-shot events use the full event and the configured instructions',async t => {
+  const h=await harness(t), {host,wait}=h.start()
+  const item={method:undefined,event:'changed',subscription:'sub',data:12,
+    settings:{instructions:'default',events:{instructions:'Describe the event.',effort:'low'}}}
+  host.receive({type:'dispatch',job:makeJob('event',item)})
+  await wait('exit','event')
+  const log=await h.log()
+  assert.equal(log.find(e=>e.method==='thread/start').params.developerInstructions,'Describe the event.')
+  const turn=log.find(e=>e.method==='turn/start').params
+  assert.deepEqual(JSON.parse(turn.input[0].text),{from:'caller',event:'changed',subscription:'sub',data:12})
+  assert.equal(Object.hasOwn(turn,'outputSchema'),false)
+  assert.equal(turn.effort,'low')
+})
+
+test('a methods-only agent acknowledges an event without starting Codex',async t => {
+  const h=await harness(t,async ()=>assert.fail('unexpected worker')), {host,wait}=h.start()
+  host.receive({type:'dispatch',job:makeJob('event',{method:undefined,event:'changed',holdFirst:true,
+    settings:{methods:{compute:{outputSchema:true}}}})})
+  await wait('started','event')
+  host.receive({type:'deliver',id:'event',item:{id:'event',event:'changed'}})
+  await wait('written','event')
+  assert.equal((await wait('exit','event')).issue,undefined)
+})
+
+test('me and stream tools forward requests as the assigned APP',async t => {
+  const h=await harness(t), {host,wait,messages}=h.start()
+  const cases=[
+    ['me','me',{}],
+    ['stream_open','stream.open',{node:'target',method:'cmd',input:{},mode:'terminal'}],
+    ['stream_open','stream.open',{node:'target',method:'cmd',input:{},mode:'pipe'}],
+    ['stream_read','stream.read',{id:'stream'}],['stream_write','stream.write',{id:'stream',data:'AP8='}],
+    ['stream_resize','stream.resize',{id:'stream',cols:80,rows:24}],
+    ['stream_close_input','stream.closeInput',{id:'stream'}],['stream_cancel','stream.cancel',{id:'stream'}],
+  ]
+  for (const [index,[tool,method,params]] of cases.entries()) {
+    const id='tools-'+index
+    host.receive({type:'dispatch',job:makeJob(id,{data:{tool:'pappai_'+tool,params}})})
+    const signal=AbortSignal.timeout(5000)
+    let request
+    while (!(request=messages.find(e=>e.type==='request' && e.payload.workerId===id))) {
+      signal.throwIfAborted()
+      await new Promise(resolve=>setTimeout(resolve,10))
+    }
+    assert.equal(request.payload.appId,'app')
+    assert.equal(request.payload.method,method)
+    assert.deepEqual(request.payload.params,params)
+    host.receive({type:'response',id,requestId:request.payload.id,response:{result:{ok:true}}})
+    assert.equal((await wait('reply',id)).result,'{"ok":true}')
+    await wait('exit',id)
+  }
+})

@@ -65,7 +65,7 @@ test('isolated CLI runs Code Mode with APP tools and resumes its thread', {
   let threadId;
   try {
     await initial.initialize();
-    const legacy = dynamicTools.map(tool => tool.name === 'pappai_discover' ? {...tool,name:'pappai_dir'} : tool);
+    const legacy = dynamicTools.filter(tool => ['pappai_help','pappai_call','pappai_discover','pappai_publish'].includes(tool.name)).map(tool => tool.name === 'pappai_discover' ? {...tool,name:'pappai_dir'} : tool);
     const {thread} = await initial.rpc('thread/start', {...options.threadParams, model:'gpt-5.4', dynamicTools:legacy});
     threadId = thread.id;
     const result = await initial.turn({threadId,input:[{type:'text',text:'Before upgrade'}]}, () => {});

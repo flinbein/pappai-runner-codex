@@ -8,9 +8,19 @@ import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { dynamicTools } from '../src/tools.mjs'
 
-const replacements = new Map(['pappai_discover','pappai_help'].map(name => [
-  name === 'pappai_discover' ? 'pappai_dir' : name, dynamicTools.find(tool => tool.name === name),
-]))
+const workspaceNames = new Set(['pappai_dir',...dynamicTools.map(tool => tool.name)])
+
+function updatedCatalog(tools) {
+  const base = tools?.find(tool => !tool.namespace && ['pappai_dir','pappai_discover'].includes(tool.name))
+  if (!base) return
+  const keep = tools.filter(tool => tool.namespace || !workspaceNames.has(tool.name))
+  const updated = dynamicTools.map(({name,description,inputSchema}) => {
+    const original = tools.find(tool => !tool.namespace && tool.name === name) ?? base
+    return {...original,name,description,...(Object.hasOwn(original,'input_schema') ? {input_schema:inputSchema} : {inputSchema})}
+  })
+  const result = [...keep,...updated]
+  return JSON.stringify(result) === JSON.stringify(tools) ? undefined : result
+}
 
 async function upgradeRollout(file) {
   // Preserve the conversation byte for byte after the session metadata line.
@@ -28,12 +38,9 @@ async function upgradeRollout(file) {
   const record = JSON.parse(header.subarray(0,end))
   const tools = record.payload?.dynamic_tools
   if (record.type !== 'session_meta') throw Error('Expected session metadata')
-  if (!tools?.some(tool => tool.name === 'pappai_dir' && !tool.namespace)) return 0
-  for (const [name, replacement] of replacements) {
-    const tool = tools.find(tool => tool.name === name && !tool.namespace)
-    if (!tool) throw Error('Incomplete thread tool catalog')
-    Object.assign(tool,replacement)
-  }
+  const catalog = updatedCatalog(tools)
+  if (!catalog) return 0
+  record.payload.dynamic_tools = catalog
   const temporary = join(dirname(file),'.upgrade-' + randomUUID())
   const target = await open(temporary,'wx',0o600)
   try {
@@ -56,12 +63,25 @@ export async function upgradeThreadTools(state) {
   const db = new DatabaseSync(file)
   try {
     db.exec('BEGIN IMMEDIATE')
-    const legacy = db.prepare("SELECT thread_id FROM thread_dynamic_tools WHERE name='pappai_dir' AND namespace IS NULL").all()
-    const update = db.prepare('UPDATE thread_dynamic_tools SET name=?, description=?, input_schema=? WHERE thread_id=? AND name=? AND namespace IS NULL')
-    for (const {thread_id} of legacy) {
-      for (const [oldName, tool] of replacements) {
-        if (update.run(tool.name,tool.description,JSON.stringify(tool.inputSchema),thread_id,oldName).changes !== 1)
-          throw Error('Unexpected persistent thread tool catalog')
+    const existing = db.prepare("SELECT * FROM thread_dynamic_tools WHERE name IN ('pappai_dir','pappai_discover') AND namespace IS NULL").all()
+    const rowsFor = db.prepare('SELECT * FROM thread_dynamic_tools WHERE thread_id=? ORDER BY position')
+    const update = db.prepare('UPDATE thread_dynamic_tools SET name=?,description=?,input_schema=? WHERE thread_id=? AND position=?')
+    for (const row of existing) {
+      const rows = rowsFor.all(row.thread_id)
+      let position = rows.at(-1).position
+      const columns = Object.keys(row)
+      const insert = db.prepare('INSERT INTO thread_dynamic_tools (' + columns.join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')')
+      for (const tool of dynamicTools) {
+        const old = rows.find(entry => !entry.namespace && (entry.name === tool.name ||
+          (entry.name === 'pappai_dir' && tool.name === 'pappai_discover')))
+        const schema = JSON.stringify(tool.inputSchema)
+        if (old) {
+          if (old.name !== tool.name || old.description !== tool.description || JSON.stringify(JSON.parse(old.input_schema)) !== schema)
+            update.run(tool.name,tool.description,schema,row.thread_id,old.position)
+        } else {
+          const entry = {...row,position:++position,name:tool.name,description:tool.description,input_schema:schema}
+          insert.run(...columns.map(key => entry[key]))
+        }
       }
     }
     db.exec('COMMIT')

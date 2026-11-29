@@ -1,9 +1,10 @@
 import { RunnerHost } from './host.mjs'
 import { prepareWorker } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
-import { prepareProfileCli, profileCli } from './profile-cli.mjs'
+import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
 import { join } from 'node:path'
 import { CodexInstallation, runnerMethods } from './installation.mjs'
+import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
 import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 
 if (typeof process.send !== 'function') throw Error('Start the Codex runner through the pappai runner registry')
@@ -48,6 +49,6 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',settingsSchema,methods:runnerMethods,profileCli})
+send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,methods:runnerMethods,profileTerminalMethods})
 attachProfileMethods(config)
 void installation.start().catch(()=>{}) // getVersion and waiting workers expose the issue

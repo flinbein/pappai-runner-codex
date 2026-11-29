@@ -1,15 +1,13 @@
 {
   "run": {
-    "type": "codex",
-    "settings": {
-      "developerInstructions": "Complete the task in data.input. Reply in the user's language.",
-      "features": {
-        "agent.execute": {
-          "type": "method",
-          "description": "Complete a text assignment",
-          "version": "1",
-          "schema": {
-            "input": {
+    "asAgent": {
+      "settings": {
+        "instructions": "Complete the assignment in the input field. Reply in the user's language.",
+        "methods": {
+          "agent.execute": {
+            "description": "Complete a text assignment",
+            "version": "1",
+            "inputSchema": {
               "type": "object",
               "properties": {
                 "input": {
@@ -22,17 +20,17 @@
               ],
               "additionalProperties": false
             },
-            "output": {
+            "outputSchema": {
               "type": "string"
             }
           }
         }
+      },
+      "executors": {
+        "mode": "oneShot",
+        "poolSize": 2,
+        "maxLifetimeMs": 120000
       }
     }
-  },
-  "executors": {
-    "mode": "oneShot",
-    "poolSize": 2,
-    "maxLifetimeMs": 120000
   }
 }

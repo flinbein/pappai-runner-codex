@@ -49,13 +49,13 @@ for await (const line of createInterface({input:process.stdin})) {
     appendFileSync(log, JSON.stringify({accepted:threadId}) + '\n')
     turnId=randomUUID()
     const record=JSON.parse(params.input[0].text)
-    const data=record.data
+    const data=record?.method || record?.event ? record.data : record
     if (data === 'exit') process.exit(19)
     const reply=data === 'invalid' ? '{"result":"wrong"}' : data === 'malformed' ? '{' :
-      params.outputSchema ? '{"result":7}' : 'reply-' + record.data
-    if (data === 'tool') {
-      send({method:'item/tool/call',id:'dynamic',params:{threadId,turnId,tool:'pappai_call',callId:'tool-1',
-        arguments:{node:'target',method:'read',data:1}}})
+      params.outputSchema ? '{"result":7}' : 'reply-' + data
+    if (data === 'tool' || data?.tool) {
+      send({method:'item/tool/call',id:'dynamic',params:{threadId,turnId,tool:data?.tool ?? 'pappai_call',callId:'tool-1',
+        arguments:data?.params ?? {node:'target',method:'read',data:1}}})
     } else if (data !== 'hold') {
       // Real app-server can publish items before returning the start response.
       send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',id:'m1',phase:'commentary',text:'intermediate'}}})

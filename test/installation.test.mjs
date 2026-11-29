@@ -88,8 +88,9 @@ test('the host announces methods and replies during bootstrap', {timeout:10000},
   assert.equal(ready.kind,'codex');
   assert.equal(ready.settingsSchema.type,'object');
   assert.deepEqual(Object.keys(ready.methods).sort(),['getVersion','installCodex']);
-  assert.equal(ready.profileCli.authorize.version,'1');
-  assert.deepEqual(ready.profileCli.authorize.schema.input,{type:'object',properties:{},additionalProperties:false});
+  assert.equal(ready.profileTerminalMethods.authorize.terminal,true);
+  assert.equal(ready.profileTerminalMethods.authorize.version,'1');
+  assert.deepEqual(ready.profileTerminalMethods.authorize.schema.input,{type:'object',properties:{},additionalProperties:false});
   function call(method,data) {
     return new Promise(resolve => {
       const receive = msg => {

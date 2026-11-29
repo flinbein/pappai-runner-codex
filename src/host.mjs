@@ -31,19 +31,30 @@ async function saveThread(file,threadId) {
   }
 }
 
-function turnRequest(threadId,item,effort) {
+function hasSchemaReferences(schema) {
+  return /"\$(?:ref|dynamicRef|id|schema)"\s*:/.test(JSON.stringify(schema))
+}
+
+function schemaInstructions(schema) {
+  return 'Return only a JSON object with a result property matching this JSON Schema: ' + JSON.stringify(schema)
+}
+
+function turnRequest(threadId,item,settings,effort) {
   const record = {from:item.from,...(item.method ? {method:item.method} : {event:item.event,subscription:item.subscription}),data:item.data}
-  const input = [{type:'text',text:JSON.stringify(record)}]
+  const named = item.method && settings.methods && Object.hasOwn(settings.methods,item.method)
+  if (item.method && (settings.eventSession || (settings.methods || settings.events) && !named))
+    throw Error('Unknown Codex method')
+  const input = [{type:'text',text:JSON.stringify(named ? item.data ?? null : record)}]
   const params = {threadId,input,environments:[],...(effort && {effort})}
   let validate
-  if (item.method && item.outputSchema !== undefined) {
-    const schema = item.outputSchema
+  const schema = named ? settings.methods[item.method].outputSchema : item.outputSchema
+  if (item.method && schema !== undefined) {
     validate = ajv.compile(schema)
     if (typeof schema === 'object') ajv.removeSchema(schema)
     // A root-relative reference must keep its original schema resource. Give
     // these schemas to the model as instructions and validate locally.
-    if (/"\$(?:ref|dynamicRef|id|schema)"\s*:/.test(JSON.stringify(schema))) {
-      input.push({type:'text',text:'Return only a JSON object with a result property matching this JSON Schema: ' + JSON.stringify(schema)})
+    if (hasSchemaReferences(schema)) {
+      if (!named) input.push({type:'text',text:schemaInstructions(schema)})
     } else {
       params.outputSchema = {type:'object',properties:{result:schema},required:['result'],additionalProperties:false}
     }
@@ -173,15 +184,30 @@ class Worker {
     const lifetime = this.job.maxLifetimeMs && setTimeout(() => this.stop('Codex executor lifetime exceeded'),this.job.maxLifetimeMs)
     try {
       if (!this.job.profileId) throw Error('Codex requires an assigned profile')
+      const settings = this.job.settings
+      if (!this.persistent && !this.job.method && settings.methods && !settings.events) {
+        this.#started = true
+        this.emit('started')
+        if (this.job.holdFirst) await this.#incoming.promise
+        if (!this.#stopping) this.emit('written',{workerId:this.job.id})
+        return
+      }
       spec = await prepare(config,this.job)
       if (this.#stopping) return
       const client = this.#client = new AppServer(spec,error => this.stop(error.message),params => this.#tool(params))
       await client.initialize()
       if (this.#stopping) return
-      const settings = this.job.settings
+      const handler = this.persistent ? undefined : this.job.method
+        ? settings.methods?.[this.job.method] : settings.events
+      const model = handler?.model ?? settings.model
+      const effort = handler?.effort ?? settings.effort
+      let instructions = handler?.instructions ?? settings.instructions ?? settings.developerInstructions
+      if (handler && hasSchemaReferences(handler.outputSchema)) {
+        instructions = [instructions,schemaInstructions(handler.outputSchema)].filter(Boolean).join('\n')
+      }
       const params = {
-        ...(settings.model && {model:settings.model}),
-        ...(settings.developerInstructions && {developerInstructions:settings.developerInstructions}),
+        ...(model && {model}),
+        ...(instructions !== undefined && {developerInstructions:instructions}),
         ...spec.threadParams,
       }
       let stored = this.persistent && await savedThread(spec.stateFile)
@@ -209,7 +235,7 @@ class Worker {
           } else if (item.method === 'agent.interrupt') {
             throw Error('No active Codex turn')
           } else if (this.#cancelled !== item.id) {
-            const {params:request,validate} = turnRequest(threadId,item,settings.effort)
+            const {params:request,validate} = turnRequest(threadId,item,settings,effort)
             const record = await client.turn(request,async () => {
               if (this.#cancelled === item.id) this.#interrupt()
               if (this.persistent && !stored) {
