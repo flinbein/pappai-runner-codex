@@ -36,10 +36,21 @@ export const runConfigurationSchema = {
       maxRestarts:{type:'integer',minimum:0,maximum:10}},['mode'])),
   ],
 }
+const messageId = {type:'string',minLength:1,maxLength:4096}
+const status = object({status:{enum:['idle','working']},sender:string},['status'])
+const message = object({id:messageId,role:{enum:['user','assistant','event']},text:string,
+  sender:string,truncated:{const:true}},['id','role','text'])
 export const persistentFeatures = {
-  'agent.sendMessage':{type:'method',version:'1',description:'Queue a message for this agent.',
-    schema:{input:object({input:string},['input']),output:object({accepted:{const:true}},['accepted'])}},
-  'agent.getHistory':{type:'method',version:'1',description:'Read a page of user messages and final replies.',
-    schema:{input:object({cursor:{type:'string',maxLength:4096},limit:{type:'integer',minimum:1,maximum:20}})}},
-  'agent.interrupt':{type:'method',version:'1',description:'Interrupt the current turn.',schema:{input:object({})}},
+  'agent.sendMessage':{type:'method',version:'1',description:'Send a message to this agent.',
+    schema:{input:object({input:string},['input']),output:object({accepted:{const:true},messageId},['accepted','messageId'])}},
+  'agent.getHistory':{type:'method',version:'1',description:'Read a chronological page of chat history.',
+    schema:{input:{...object({before:messageId,after:messageId,limit:{type:'integer',minimum:1,maximum:20}}),
+      not:{properties:{before:{},after:{}},required:['before','after']}},
+      output:object({messages:{type:'array',items:message},hasMoreBefore:{type:'boolean'},hasMoreAfter:{type:'boolean'}},
+        ['messages','hasMoreBefore','hasMoreAfter'])}},
+  'agent.interrupt':{type:'method',version:'1',description:'Interrupt the current turn.',
+    schema:{input:object({}),output:object({interrupted:{const:true}},['interrupted'])}},
+  'agent.status.get':{type:'method',version:'1',description:'Read the current chat status.',schema:{input:object({}),output:status}},
+  'agent.status.updated':{type:'event',version:'1',description:'The chat status changed.',schema:{data:status}},
+  'agent.historyChanged':{type:'event',version:'1',description:'New chat history is available.',schema:{data:object({})}},
 }

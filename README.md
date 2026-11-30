@@ -61,7 +61,11 @@ Each key in `run` names a complete variant with `settings` and `executors`. In a
 
 Set `model`, `effort` and `instructions` in settings for APP defaults. Each method or event handler can override individual fields. For example, a method can set `"instructions":{"select":"/prompt","from":"options"}`. An explicitly empty instructions string clears the default for that handler. The controller resolves Patterns in the context of the assignment.
 
-A persistent variant processes events sequentially and resumes its stored conversation. Call `agent.sendMessage({"input":"Summarize the latest event."})` to queue a message. The method returns `{"accepted":true}` after queueing a `$.session.message` event. Its data contains the caller ID in `sender` and the original text in `input`. Read replies using `agent.getHistory` with an optional cursor and limit. Use `agent.interrupt` during an active turn. The runner supplies the persistent methods automatically.
+A persistent variant resumes its stored conversation. Call `agent.sendMessage({"input":"Summarize the latest event."})` to submit a message. It returns `{"accepted":true,"messageId":"…"}` when the controller accepts the message. Follow-ups from the same sender can steer their active turn. Other messages wait in the APP queue. The executor receives a `$.session.message` event with the caller ID in `data.sender`, the text in `data.input`, and the work item ID in the stored record's `messageId`.
+
+`agent.getHistory({})` returns the latest 20 visible messages in chronological order, including input accepted by the active turn. Each message has a stable `id`, `role` (`user`, `assistant` or `event`), `text`, and an optional `sender`. Text over 8192 UTF-8 bytes carries `truncated:true`. To paginate, pass the first ID as `before` or the last ID as `after`. Both bounds are exclusive. The optional `limit` accepts 1 through 20. The response includes `hasMoreBefore` and `hasMoreAfter`. An unknown ID returns an error. Tool activity and intermediate model commentary stay private.
+
+`agent.status.get({})` returns `{"status":"idle"}` or `{"status":"working"}` with the current message sender when available. Both history and status can be read during a turn. Subscribe to `agent.status.updated` for status changes and `agent.historyChanged` to refresh history. Call `agent.interrupt({})` during an active turn to interrupt it. The runner supplies these methods and events for persistent configurations.
 
 ## Manifest templates
 

@@ -37,12 +37,12 @@ for await (const line of createInterface({input:process.stdin})) {
   }
   if (method === 'thread/items/list') {
     if (params.threadId !== threadId) throw Error('wrong history')
-    ok({nextCursor:'next-page',data:[
-      {item:{type:'userMessage',content:[{type:'text',text:'hello'},{type:'text',text:'private framing'}]}},
+    ok({nextCursor:null,data:[
+      {item:{id:'u',type:'userMessage',content:[{type:'text',text:JSON.stringify({from:'app',event:'$.session.message',data:{sender:'caller',input:'hello'}})},{type:'text',text:'private framing'}]}},
       {item:{type:'agentMessage',phase:'commentary',text:'private commentary'}},
-      {item:{type:'agentMessage',phase:'final_answer',text:'world'}},
+      {item:{id:'a',type:'agentMessage',phase:'final_answer',text:'world'}},
       {item:{type:'dynamicToolCall',contentItems:[{type:'inputText',text:'tool secret'}]}},
-    ]})
+    ].reverse().map(entry=>({...entry,turnId:'turn'}))})
   }
   if (method === 'turn/start') {
     if (params.threadId !== threadId) throw Error('wrong thread')
@@ -56,13 +56,17 @@ for await (const line of createInterface({input:process.stdin})) {
     if (data === 'tool' || data?.tool) {
       send({method:'item/tool/call',id:'dynamic',params:{threadId,turnId,tool:data?.tool ?? 'pappai_call',callId:'tool-1',
         arguments:data?.params ?? {node:'target',method:'read',data:1}}})
-    } else if (data !== 'hold') {
+    } else if (data !== 'hold' && data?.input !== 'hold') {
       // Real app-server can publish items before returning the start response.
       send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',id:'m1',phase:'commentary',text:'intermediate'}}})
       if (data !== 'empty') send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',id:'m2',phase:'final_answer',text:reply}}})
       complete(data === 'failed' ? 'failed' : 'completed')
     }
     ok({turn:{id:turnId,status:'inProgress',items:[]}})
+  }
+  if (method === 'turn/steer') {
+    if (params.expectedTurnId !== turnId || params.threadId !== threadId) throw Error('wrong steer target')
+    ok({turnId})
   }
   if (method === 'turn/interrupt') { complete('interrupted'); ok({}) }
 }

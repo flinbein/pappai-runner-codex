@@ -87,7 +87,7 @@ export class AppServer {
       const request = this.#requests.get(message.id)
       if (!request) return
       this.#requests.delete(message.id)
-      if (message.error) request.reject(Error('Codex rejected ' + request.method))
+      if (message.error) request.reject(Object.assign(Error('Codex rejected ' + request.method),{rpcRejected:true}))
       else request.resolve(message.result)
       return
     }
@@ -175,6 +175,20 @@ export class AppServer {
     } finally {
       active.ready.resolve(null)
       this.#turn = undefined
+    }
+  }
+
+  async steer(input) {
+    const active = this.#turn
+    if (!active || !await active.ready.promise || active !== this.#turn || active.records.get(active.id)?.status)
+      return false
+    try {
+      const response = await this.rpc('turn/steer',{threadId:active.threadId,expectedTurnId:active.id,input})
+      if (response.turnId !== active.id) throw Error('Invalid Codex steer acknowledgement')
+      return true
+    } catch (error) {
+      if (error.rpcRejected) return false
+      throw error
     }
   }
 

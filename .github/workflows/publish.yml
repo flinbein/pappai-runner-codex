@@ -30,7 +30,7 @@ jobs:
       - run: npm publish ./artifact/package.tgz --dry-run --ignore-scripts --access public
       - name: Exercise the packed runner on Linux with a pinned Codex CLI
         env:
-          PAPPAI_REVISION: b8c21b3e0271cdcca74f8422cdee1f899102386a
+          PAPPAI_REVISION: b639f75eb34261ffd7464b6de4669cf1e5868c93
         run: bash scripts/acceptance.sh
       - name: Save the tested archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

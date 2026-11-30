@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
+import { history, inputMessage, sessionSender } from './history.mjs'
 import { AppServer } from './client.mjs'
 import { dynamicTools, toolMethods } from './tools.mjs'
 
@@ -39,11 +40,12 @@ function schemaInstructions(schema) {
   return 'Return only a JSON object with a result property matching this JSON Schema: ' + JSON.stringify(schema)
 }
 
-function turnRequest(threadId,item,settings,effort) {
+function turnRequest(threadId,item,settings,effort,persistent) {
   const record = {from:item.from,...(item.method ? {method:item.method} : {event:item.event,subscription:item.subscription}),data:item.data}
   const named = item.method && settings.methods && Object.hasOwn(settings.methods,item.method)
   if (item.method && (settings.eventSession || (settings.methods || settings.events) && !named))
     throw Error('Unknown Codex method')
+  if (persistent) record.messageId = item.id
   const input = [{type:'text',text:JSON.stringify(named ? item.data ?? null : record)}]
   const params = {threadId,input,environments:[],...(effort && {effort})}
   let validate
@@ -73,27 +75,6 @@ function resultOf(text,validate) {
   return value.result
 }
 
-async function history(client,threadId,data,hasTurns) {
-  const {limit=20,cursor}=data ?? {}
-  if (!Number.isInteger(limit) || limit < 1 || limit > 20 || (cursor != null &&
-      (typeof cursor !== 'string' || cursor.length > 4096))) throw Error('Invalid history page')
-  if (!hasTurns) return {messages:[],nextCursor:null}
-  const page = await client.rpc('thread/items/list',{threadId,limit,cursor,sortDirection:'asc'})
-  const messages = []
-  for (const {item} of page.data) {
-    const user = item.type === 'userMessage'
-    // The runner writes the pappai record as the first text block. Subsequent
-    // blocks can contain runner instructions for models with structured output.
-    let text = user && item.content[0]?.type === 'text' ? item.content[0].text : undefined
-    if (item.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer')) text = item.text
-    if (typeof text !== 'string') continue
-    const bytes = Buffer.from(text), truncated = bytes.length > 8192
-    messages.push({role:user ? 'user' : 'assistant',text:truncated ? bytes.subarray(0,8192).toString('utf8') : text,
-      ...(truncated && {truncated:true})})
-  }
-  return {messages,nextCursor:page.nextCursor ?? null}
-}
-
 class Worker {
   #incoming = Promise.withResolvers()
   #queued = false
@@ -103,6 +84,10 @@ class Worker {
   #client
   #stopping = false
   #issue
+  #threadId
+  #hasTurns = false
+  #turnItem
+  #pendingChat = []
   #started = false
   #outgoing = new Map()
 
@@ -150,6 +135,58 @@ class Worker {
 
   respond(id,response) {
     this.#outgoing.get(id)?.resolve(response)
+  }
+
+  status() {
+    const sender = sessionSender(this.#turnItem)
+    return this.#turnItem ? {status:'working',...(sender !== undefined && {sender})} : {status:'idle'}
+  }
+
+  publish(event,data) {
+    if (this.persistent && !this.#stopping)
+      this.emit('request',{workerId:this.job.id,id:randomUUID(),method:'publish',params:{event,data,to:['!.',true]}})
+  }
+
+  accepted(item) {
+    const message = inputMessage(item,item.id)
+    if (message) this.#pendingChat.push(message)
+    this.publish('agent.historyChanged',{})
+  }
+
+  async steer(item,expectedWorkId) {
+    let result = false
+    const sender = sessionSender(item)
+    try {
+      if (this.persistent && !this.#stopping && this.#turnItem?.id === expectedWorkId &&
+          sender !== undefined && sender === sessionSender(this.#turnItem)) {
+        const {params} = turnRequest(this.#threadId,item,this.job.settings,undefined,true)
+        result = await this.#client.steer(params.input)
+        if (result) {
+          if (this.#turnItem?.id === expectedWorkId) this.accepted(item)
+          else this.publish('agent.historyChanged',{})
+        }
+      }
+    } catch {
+      // A lost acknowledgement may already have changed the model input.
+      // Worker exit tells the controller to retire this ambiguous delivery.
+      this.stop('Could not confirm Codex steering')
+      return
+    }
+    this.emit('steered',{id:item.id,workerId:this.job.id,result})
+  }
+
+  async read(item) {
+    if (!this.persistent || !this.#started) throw Error('Chat requires a persistent Codex APP')
+    if (item.method === 'agent.status.get') return this.status()
+    if (item.method === 'agent.getHistory')
+      return history(this.#client,this.#threadId,item.data,this.#hasTurns,[...this.#pendingChat])
+    throw Error('Unknown chat query')
+  }
+
+  async query(item) {
+    const fields = {id:item.id,workerId:this.job.id}
+    try { this.emit('reply',{...fields,result:await this.read(item)}) }
+    catch (error) { this.emit('reply',{...fields,error:{message:error.message}}) }
   }
 
   async interrupt(id) {
@@ -219,7 +256,9 @@ class Worker {
       if (!threadId || typeof threadId !== 'string' || (stored && threadId !== stored)) throw Error('Invalid Codex thread identity')
       if (this.#stopping) return
       this.#started = true
-      this.emit('started')
+      this.#threadId = threadId
+      this.#hasTurns = !!stored
+      this.emit('started',this.persistent ? {chatControls:true} : {})
       if (!this.job.holdFirst) this.deliver(this.job)
       while (!this.#stopping) {
         const item = await this.#incoming.promise
@@ -229,28 +268,33 @@ class Worker {
         this.#active = item
         const fields = {id:item.id,workerId:this.job.id}
         try {
-          if (item.method === 'agent.getHistory') {
-            if (!this.persistent) throw Error('History requires a persistent Codex APP')
-            const result = await history(client,threadId,item.data,stored)
+          if (item.method === 'agent.getHistory' || this.persistent && item.method === 'agent.status.get') {
+            const result = await this.read(item)
             if (!this.#stopping && this.#cancelled !== item.id) this.emit('reply',{...fields,result})
           } else if (item.method === 'agent.interrupt') {
             throw Error('No active Codex turn')
           } else if (this.#cancelled !== item.id) {
-            const {params:request,validate} = turnRequest(threadId,item,settings,effort)
+            const {params:request,validate} = turnRequest(threadId,item,settings,effort,this.persistent)
+            this.#turnItem = item
+            this.publish('agent.status.updated',this.status())
             const record = await client.turn(request,async () => {
               if (this.#cancelled === item.id) this.#interrupt()
               if (this.persistent && !stored) {
                 await saveThread(spec.stateFile,threadId)
                 stored = threadId
               }
+              if (this.persistent) this.accepted(item)
             }).catch(error => {
               // An absent acknowledgement leaves the remote turn's state unknown.
               // Retiring the worker prevents a second turn entering that thread.
               this.stop(error.message)
               throw error
             })
+            // A fresh Codex thread has no native item history until its first
+            // turn finishes. Accepted chat is available from the active inputs.
+            if (this.persistent) this.#hasTurns = true
             if (this.#cancelled !== item.id && !this.#stopping) {
-              if (record.status !== 'completed') throw Error('Codex turn did not complete (' + record.status + ')')
+              if (record.status !== 'completed' && !(this.persistent && !item.method && record.status === 'interrupted')) throw Error('Codex turn did not complete (' + record.status + ')')
               if (item.method) this.emit('reply',{...fields,result:resultOf(record.text,validate)})
             }
           }
@@ -260,6 +304,12 @@ class Worker {
             this.emit('reply',{...fields,error:{message:error.message}})
           }
         } finally {
+          if (this.#turnItem) {
+            this.#turnItem = undefined
+            this.#pendingChat = []
+            this.publish('agent.historyChanged',{})
+            this.publish('agent.status.updated',this.status())
+          }
           clearTimeout(this.#cancelTimer)
           this.#cancelTimer = undefined
           this.#active = undefined
@@ -316,6 +366,8 @@ export class RunnerHost {
     if (type === 'response') worker.respond(message.requestId,message.response)
     if (type === 'notify' && typeof message.notification?.cancelled === 'string') worker.cancel(message.notification.cancelled)
     if (type === 'notify' && typeof message.notification?.interrupt === 'string') void worker.interrupt(message.notification.interrupt)
+    if (type === 'notify' && message.notification?.chat) void worker.query(message.notification.chat)
+    if (type === 'notify' && message.notification?.steer) void worker.steer(message.notification.steer,message.notification.expectedWorkId)
     if (type === 'reject' && message.message !== 'Call closed') {
       worker.emit('reply',{workerId:id,id:message.callId,error:{message:message.message}})
     }

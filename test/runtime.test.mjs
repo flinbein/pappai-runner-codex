@@ -75,7 +75,7 @@ test('persistent delivery honours holdFirst and resumes the APP thread across ho
   assert.equal(log.filter(e => e.method === 'thread/start').length,1)
   assert.equal(log.find(e => e.method === 'thread/resume').params.threadId,log.find(e => e.accepted).accepted)
   assert.deepEqual(JSON.parse(log.find(e => e.method === 'turn/start').params.input[0].text),
-    {from:'source',event:'changed',subscription:'mine',data:1})
+    {from:'source',event:'changed',subscription:'mine',data:1,messageId:'a'})
 })
 
 test('model failures, missing final content and malformed or mismatched JSON never succeed',async t => {
@@ -143,9 +143,37 @@ test('persistent getHistory reads a native page, exposing only user and final as
   await wait('written','first')
   host.receive({type:'deliver',id:'first',item:{id:'history',from:'caller',method:'agent.getHistory',data:{limit:4}}})
   assert.deepEqual((await wait('reply','history')).result,{messages:[
-    {role:'user',text:'hello'},{role:'assistant',text:'world'},
-  ],nextCursor:'next-page'})
+    {id:'codex:["turn","u"]',role:'user',text:'hello',sender:'caller'},
+    {id:'codex:["turn","a"]',role:'assistant',text:'world'},
+  ],hasMoreBefore:false,hasMoreAfter:false})
   assert.equal((await h.log()).filter(entry => entry.method === 'turn/start').length,1)
+})
+
+test('busy chat reads see accepted inputs, and only the active sender can steer the same turn',async t => {
+  const h=await harness(t), {host,wait,messages}=h.start()
+  const chat=(id,sender,input)=>({id,method:undefined,event:'$.session.message',from:'app',data:{sender,input}})
+  host.receive({type:'dispatch',job:makeJob('work',{...chat('work','caller','hold'),mode:'persistent'})})
+  assert.equal((await wait('started','work')).chatControls,true)
+  const notify=notification=>host.receive({type:'notify',id:'work',notification})
+  const query=async(id,method,data={})=>{
+    notify({chat:{id,method,data,from:'reader'}})
+    return (await wait('reply',id)).result
+  }
+  for (const [id,sender,work,result] of [['other','else','work',false],['stale','caller','old',false],['mine','caller','work',true]]) {
+    notify({steer:chat(id,sender,id),expectedWorkId:work})
+    assert.equal((await wait('steered',id)).result,result)
+  }
+  assert.deepEqual(await query('status','agent.status.get'),{status:'working',sender:'caller'})
+  const page=await query('history','agent.getHistory',{limit:2})
+  assert.deepEqual(page,{messages:[{id:'work',role:'user',text:'hold',sender:'caller'},
+    {id:'mine',role:'user',text:'mine',sender:'caller'}],hasMoreBefore:false,hasMoreAfter:false})
+  notify({interrupt:'stop'})
+  await wait('written','work')
+  assert.deepEqual(await query('idle','agent.status.get'),{status:'idle'})
+  assert.deepEqual(messages.filter(m=>m.payload.params?.event==='agent.status.updated').map(m=>m.payload.params.data),
+    [{status:'working',sender:'caller'},{status:'idle'}])
+  assert.ok(messages.some(m=>m.payload.params?.event==='agent.historyChanged'))
+  assert.equal((await h.log()).filter(e=>e.method==='turn/start').length,1)
 })
 
 test('direct interrupt acknowledges the actual running turn without scheduling another model turn',async t => {
@@ -164,12 +192,15 @@ test('direct interrupt acknowledges the actual running turn without scheduling a
 test('real Codex sends structured output format and restores a previous turn to the provider',
   {skip:!process.env.PAPPAI_TEST_CODEX_CLI},async t => {
     const requests=[]
+    const holding=Promise.withResolvers(), release=Promise.withResolvers()
+    t.after(()=>release.resolve())
     const http=createServer(async (req,res) => {
       if (req.url !== '/v1/responses' || req.headers.authorization !== 'Bearer offline-profile') return res.writeHead(401).end()
       const bytes=[]
       for await (const chunk of req) bytes.push(chunk)
       const body=JSON.parse(Buffer.concat(bytes))
       requests.push(body)
+      if (requests.length === 3) { holding.resolve(); await release.promise }
       const id='resp_' + requests.length
       const text=body.text?.format?.type === 'json_schema' ? '{"result":7}' : 'Fixture says hello.'
       const item={type:'message',id:'msg_' + requests.length,role:'assistant',status:'completed',
@@ -200,13 +231,41 @@ test('real Codex sends structured output format and restores a previous turn to 
     const first=h.start()
     first.host.receive({type:'dispatch',job:makeJob('first',{mode:'persistent',data:'PRIVATE-HISTORY-MARKER',outputSchema:{type:'integer'}})})
     assert.equal((await first.wait('reply','first')).result,7)
+    const page=async (worker,id,callId='read')=>{
+      worker.host.receive({type:'notify',id,notification:{chat:{id:callId,method:'agent.getHistory',data:{}}}})
+      const response=await worker.wait('reply',callId)
+      assert.ifError(response.error && Error(response.error.message))
+      return response.result
+    }
+    const original=await page(first,'first')
+    assert.deepEqual(original.messages.map(m=>m.role),['event','assistant'])
     await first.host.close()
     const next=h.start()
     next.host.receive({type:'dispatch',job:makeJob('next',{mode:'persistent',data:'continue'})})
     assert.equal((await next.wait('reply','next')).result,'Fixture says hello.')
+    const resumed=await page(next,'next')
+    assert.deepEqual(resumed.messages.slice(0,2),original.messages)
     assert.equal(requests.length,2)
     assert.match(JSON.stringify(requests[1].input),/PRIVATE-HISTORY-MARKER/)
     assert.match(JSON.stringify(requests[1].input),/continue/)
+    const chat=(id,input)=>({id,from:'app',event:'$.session.message',data:{sender:'caller',input}})
+    next.host.receive({type:'deliver',id:'next',item:chat('question','Original question')})
+    await Promise.race([holding.promise,new Promise((_,reject)=>{
+      AbortSignal.timeout(15000).addEventListener('abort',()=>reject(Error('No provider request for chat')))
+    })])
+    const during=await page(next,'next','read-active')
+    assert.deepEqual(during.messages.slice(0,2),original.messages)
+    assert.deepEqual(during.messages.at(-1),{id:'question',role:'user',text:'Original question',sender:'caller'})
+    next.host.receive({type:'notify',id:'next',notification:{steer:chat('follow-up','A clarification'),expectedWorkId:'question'}})
+    try { assert.equal((await next.wait('steered','follow-up')).result,true) }
+    finally { release.resolve() }
+    await next.wait('written','question')
+    const result=await page(next,'next','read-final')
+    assert.deepEqual(result.messages.filter(m=>m.role==='user'),[
+      {id:'question',role:'user',text:'Original question',sender:'caller'},
+      {id:'follow-up',role:'user',text:'A clarification',sender:'caller'},
+    ])
+
   })
 
 test('named methods deliver only their JSON and isolate concurrent assignments',async t => {
