@@ -83,7 +83,7 @@ To use a terminal or pipe method, call `pappai_stream_open({node,method,input,mo
 
 Workers support Code Mode. For example, `functions.exec` can run `text(await tools.pappai_discover({}))`. Keep the native `bin/codex-code-mode-host` beside `bin/codex` in the trusted CLI distribution. The runner mounts that helper read-only for APP workers. The separate credential refresh process keeps Code Mode disabled. The helper shares the app-server's network namespace. The JavaScript environment exposes the selected tools, and nested pappai calls undergo the usual controller permission checks.
 
-Use pappai_shell for commands. The controller runs each command in the APP sandbox with its configured working directory and private temporary directory. Inline manifests require an absolute cwd for every launch; file manifests resolve relative paths against the manifest directory. The Codex control process keeps its own isolated working directory. Use `run.settings` to select the model, reasoning effort and developer instructions.
+The native read-only /work directory hosts the control process. Use pappai_shell to read, create and edit APP files in the configured working directory. Check the command exit code and diagnostic output. The controller runs each command in the APP sandbox with its configured working directory and private temporary directory. Inline manifests require an absolute cwd for every launch; file manifests resolve relative paths against the manifest directory. The Codex control process keeps its own isolated working directory. Use `run.settings` to select the model, reasoning effort and developer instructions.
 
 ## HTTP MCP
 

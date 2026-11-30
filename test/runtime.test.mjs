@@ -59,7 +59,7 @@ test('oneShot sends a single ephemeral typed turn and returns the validated valu
 
 test('persistent delivery honours holdFirst and resumes the APP thread across hosts',async t => {
   const h=await harness(t), first=h.start()
-  first.host.receive({type:'dispatch',job:makeJob('a',{mode:'persistent',holdFirst:true})})
+  first.host.receive({type:'dispatch',job:makeJob('a',{mode:'persistent',holdFirst:true,settings:{cwd:'/workspace'}})})
   await first.wait('started','a')
   assert.equal((await h.log()).some(e => e.method === 'turn/start'),false)
   first.host.receive({type:'deliver',id:'a',item:{id:'a',from:'source',event:'changed',subscription:'mine',data:1}})
@@ -69,7 +69,7 @@ test('persistent delivery honours holdFirst and resumes the APP thread across ho
   assert.equal((await first.wait('reply','b')).result,'reply-2')
   await first.host.close()
   const next=h.start()
-  next.host.receive({type:'dispatch',job:makeJob('c',{mode:'persistent'})})
+  next.host.receive({type:'dispatch',job:makeJob('c',{mode:'persistent',settings:{cwd:'/workspace'}})})
   assert.equal((await next.wait('reply','c')).result,'reply-hello')
   const log=await h.log()
   assert.equal(log.filter(e => e.method === 'thread/start').length,1)
@@ -77,6 +77,8 @@ test('persistent delivery honours holdFirst and resumes the APP thread across ho
     const instructions = log.find(e => e.method === method).params.developerInstructions
     assert.ok(instructions.includes('$.session.message'))
     assert.ok(instructions.includes('data.sender'))
+    assert.match(instructions,/pappai_shell/)
+    assert.match(instructions,/initial working directory is "\/workspace"/)
   }
   assert.equal(log.find(e => e.method === 'thread/resume').params.threadId,log.find(e => e.accepted).accepted)
   assert.deepEqual(JSON.parse(log.find(e => e.method === 'turn/start').params.input[0].text),
