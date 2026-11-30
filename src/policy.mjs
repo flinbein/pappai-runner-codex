@@ -56,10 +56,11 @@ function configToml(modelBaseUrl, codeMode, appTools) {
     '[permissions.pappai.network]', 'enabled=false',
     '[features]', `code_mode=${codeMode}`, `code_mode_host=${codeMode}`,
     ...['apps','browser_use','browser_use_external',
-      'computer_use','goals','hooks','image_generation','in_app_browser','memories','multi_agent_v2',
+      'computer_use','goals','hooks','in_app_browser','memories','multi_agent_v2',
       'plugins','remote_plugin','shell_snapshot','skill_search',
       'workspace_dependencies'].map(key => `${key}=false`),
     ...['shell_tool','unified_exec','view_image'].map(key=>key+'='+Boolean(appTools)),
+    'image_generation='+Boolean(appTools && codeMode),
     'skip_host_skill_discovery=true', '[agents]', 'enabled=false', '[analytics]', 'enabled=false',
     '[feedback]', 'enabled=false', '',
   ].join('\n');
@@ -106,6 +107,10 @@ async function namespace(config, state, profileOwner, mcp) {
       '--dir', work, '--tmpfs', '/state', '--dir', home, '--dir', '/state/home', '--ro-bind', binary, cliPath,
       '--ro-bind', bwrap, '/opt/codex/bin/bwrap'];
     if (codeModeHost) args.push('--ro-bind', codeModeHost, '/opt/codex/bin/codex-code-mode-host');
+    if (config.appTools && codeModeHost) {
+      const images = await privateDir(join(run, 'generated_images'));
+      args.push('--bind', images, home + '/generated_images');
+    }
     if (profileOwner) args.push('--bind', dirname(profileOwner.authPath), home);
     args.push('--ro-bind', configFile, home + '/config.toml', '--ro-bind', requirements, '/etc/codex/requirements.toml');
     for (const path of ['/etc/resolv.conf','/etc/hosts','/etc/ssl/certs/ca-certificates.crt']) {

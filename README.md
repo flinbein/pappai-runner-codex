@@ -95,6 +95,8 @@ Workers support Code Mode. For example, `functions.exec` can run `text(await too
 
 Native shell, patches, image viewing and project instructions use an exec-server in the APP sandbox and its configured working directory. Model transport and saved sessions belong to a separate control process. Custom endpoints support Responses WebSocket transport independently of APP network permissions.
 
+Image generation saves its output in a directory private to the executor. Shell commands can read the generated file at its original path until the executor stops. A persistent agent can copy it to an allowed workspace directory and show it in pappai chat with `![Description](/workspace/path.png)`. The viewer needs read access to that file.
+
 ## HTTP MCP
 
 To configure a shared server, call `codex.mcp.set({"name":"tasks","url":"https://tasks.example.org/mcp","bearerFile":"/tmp/tasks-token"})` on the PROFILE. The optional file contains one bearer token. Each call replaces the entire entry. Omitting `bearerFile` removes any previous token. `codex.mcp.get({})` lists URLs and indicates which entries have credentials. `codex.mcp.delete({"name":"tasks"})` deletes an entry. Changes apply on the next executor launch. Disable the profile to revoke access immediately.

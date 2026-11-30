@@ -35,7 +35,9 @@ const host = new RunnerHost(config,async (config,job) => {
     if (spec.stateFile && await stat(spec.stateFile).catch(e=>{if(e.code!=='ENOENT')throw e}))
       await upgradeThreadTools(dirname(spec.stateFile))
     const handler=job.method ? job.settings.methods?.[job.method] : job.settings.events
-    spec.environment=await openExecEnvironment(job,codexExecutablePath,handler?.cwd ?? job.settings.cwd)
+    const imageMount={source:join(spec.cwd,'generated_images'),target:'/state/codex/generated_images',readonly:true}
+    spec.environment=await openExecEnvironment({...job,runtimeMounts:[...(job.runtimeMounts ?? []),imageMount]},
+      codexExecutablePath,handler?.cwd ?? job.settings.cwd)
     return spec
   } catch (error) {await spec.cleanup(); throw error}
 },send)
