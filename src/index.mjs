@@ -5,6 +5,7 @@ import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
 import { ProfileTerminals } from './profile-terminal.mjs'
 import { join } from 'node:path'
 import { CodexInstallation, runnerMethods } from './installation.mjs'
+import { contextFeatures } from './context.mjs'
 import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
 import { templates, templateForm, generateTemplate } from './templates.mjs'
 import { upgradeThreadTools } from '../scripts/upgrade-thread-tools.mjs'
@@ -86,7 +87,7 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,methods:runnerMethods,profileTerminalMethods,
+send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},methods:runnerMethods,profileTerminalMethods,
   templates:templates.map(t=>({...t,readManifest:true}))})
 attachProfileMethods(config)
 void installation.start().catch(()=>{}) // getVersion and waiting workers expose the issue

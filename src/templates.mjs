@@ -1,6 +1,7 @@
 import {posix} from 'node:path'
 import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
+import {contextSubscription, managedThreshold} from './context.mjs'
 import {runConfigurationSchema} from './run-configuration.mjs'
 import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 
@@ -61,7 +62,7 @@ function modelFields(models) {
 }
 
 function descriptor(template,context,models) {
-  const {old,legacy}=target(template,context)
+  const {base,old,legacy}=target(template,context)
   const {elements:fields,properties,allOf}=modelFields(models)
   const elements=[]
   if (context.readDenied) elements.push(warning('The current manifest is unavailable. Applying replaces it using only this form.'))
@@ -86,7 +87,19 @@ function descriptor(template,context,models) {
   const handlerSchema={...object(properties,['cwd']),allOf}
   if (template==='persistentAgent') {
     elements.push(fields[0],...(isPattern(settings) ? [patternWarning] : []),...fields.slice(1))
-    return {elements,formData:handler(settings),schema:handlerSchema}
+    const trackContext = settings.trackContext === true
+    const threshold = base.subscriptions?.map(managedThreshold).find(value=>value!==undefined)
+    elements.push(field('checkbox','trackContext','Track context window'),
+      {type:'block',key:'contextWarning',visibleWhen:{select:'/trackContext',in:[true]},elements:[
+        field('checkbox','enabled','Notify the agent when context reaches a threshold'),
+        {...field('number','percent','Context threshold (%)',true),visibleWhen:{select:'/enabled',in:[true]}},
+      ]})
+    return {elements,formData:{...handler(settings),trackContext,contextWarning:{enabled:trackContext && threshold!==undefined,
+      percent:threshold===undefined ? 50 : threshold*100}},
+      schema:{...handlerSchema,properties:{...properties,trackContext:{type:'boolean'},contextWarning:{
+        ...object({enabled:{type:'boolean'},percent:{type:'number',exclusiveMinimum:0,exclusiveMaximum:100}}),
+        if:{required:['enabled'],properties:{enabled:{const:true}}},then:{required:['percent'],properties:{percent:{}}},
+      }}}}
   }
   const schemaValue={anyOf:[{type:'object'},{type:'boolean'}]}
   const rowSchema={...object({name:methodName,description:{type:'string',maxLength:255},...properties,
@@ -119,6 +132,19 @@ export function generateTemplate(template,data,context={},models=[]) {
   if (mode==='persistent') {
     for (const key of Object.keys(empty)) delete settings[key]
     Object.assign(settings,handler(data))
+    if (data.trackContext) settings.trackContext=true
+    else delete settings.trackContext
+    const threshold = data.trackContext && data.contextWarning?.enabled ? data.contextWarning.percent/100 : undefined
+    const rules = base.subscriptions ?? []
+    let inserted = false
+    const subscriptions = rules.flatMap(rule=>{
+      if (managedThreshold(rule)===undefined) return [rule]
+      if (threshold===undefined || inserted) return []
+      inserted=true
+      return [contextSubscription(threshold)]
+    })
+    if (threshold!==undefined && !inserted) subscriptions.push(contextSubscription(threshold))
+    if (subscriptions.length || base.subscriptions) base.subscriptions=subscriptions
   } else {
     const previous=settings.methods ?? {}
     const methods=Object.create(null)

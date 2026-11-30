@@ -3,6 +3,7 @@ import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import { history, inputMessage, sessionSender } from './history.mjs'
+import { ContextMeasurements } from './context.mjs'
 import { AppServer } from './client.mjs'
 import { dynamicTools, toolMethods } from './tools.mjs'
 
@@ -92,6 +93,9 @@ function resultOf(text,validate) {
 
 class Worker {
   #incoming = Promise.withResolvers()
+  #context
+  #compactRequested = false
+  #compacting
   #queued = false
   #active
   #cancelled
@@ -159,9 +163,9 @@ class Worker {
     return this.#turnItem ? {status:'working',...(sender !== undefined && {sender})} : {status:'idle'}
   }
 
-  publish(event,data) {
+  publish(event,data,includeSelf = false) {
     if (this.persistent && !this.#stopping)
-      this.emit('request',{workerId:this.job.id,id:randomUUID(),method:'publish',params:{event,data,to:['!.',true]}})
+      this.emit('request',{workerId:this.job.id,id:randomUUID(),method:'publish',params:{event,data,...(!includeSelf && {to:['!.',true]})}})
   }
 
   accepted(item) {
@@ -192,8 +196,26 @@ class Worker {
     this.emit('steered',{id:item.id,workerId:this.job.id,result})
   }
 
+  #startCompaction() {
+    if (!this.#compactRequested || this.#compacting || this.#stopping) return
+    this.#compactRequested = false
+    this.#compacting = this.#client.compact(this.#threadId).catch(error => {
+      // A lost acknowledgement can leave a native turn running.
+      if (!error.rpcRejected) this.stop(error.message)
+    }).finally(() => { this.#compacting = undefined })
+  }
+
   async read(item) {
     if (!this.persistent || !this.#started) throw Error('Chat requires a persistent Codex APP')
+    if (this.#context) {
+      if (item.method === 'agent.context.get') return this.#context.current
+      if (item.method === 'agent.context.compaction.get') return {lastCompactedAt:this.#context.lastCompactedAt}
+      if (item.method === 'agent.context.compact') {
+        if (!this.#compacting) this.#compactRequested = true
+        if (!this.#turnItem) this.#startCompaction()
+        return {accepted:true}
+      }
+    }
     if (item.method === 'agent.status.get') return this.status()
     if (item.method === 'agent.getHistory')
       return history(this.#client,this.#threadId,item.data,this.#hasTurns,[...this.#pendingChat])
@@ -263,6 +285,8 @@ class Worker {
       let instructions = handler?.instructions ?? settings.instructions ?? settings.developerInstructions
       const appCwd = handler?.cwd ?? settings.cwd
       if (typeof appCwd === 'string') instructions = [appShellInstructions(appCwd),instructions].filter(Boolean).join('\n\n')
+      if (settings.trackContext === true) instructions = [instructions,
+        'When you receive agent.context.updated from your own APP through a subscription, assess whether to request context compaction after finishing any critical work.'].filter(Boolean).join('\n\n')
       if (this.persistent) instructions = [persistentMessageInstructions,instructions].filter(Boolean).join('\n\n')
       if (handler && hasSchemaReferences(handler.outputSchema)) {
         instructions = [instructions,schemaInstructions(handler.outputSchema)].filter(Boolean).join('\n')
@@ -279,6 +303,10 @@ class Worker {
       const threadId = response.thread?.id
       if (!threadId || typeof threadId !== 'string' || (stored && threadId !== stored)) throw Error('Invalid Codex thread identity')
       if (this.#stopping) return
+      if (this.persistent && settings.trackContext === true) {
+        this.#context = new ContextMeasurements(spec.stateFile,threadId,data=>this.publish('agent.context.updated',data,true))
+        client.onNotification = (method,params) => this.#context.observe(method,params)
+      }
       this.#started = true
       this.#threadId = threadId
       this.#hasTurns = !!stored
@@ -290,9 +318,11 @@ class Worker {
         this.#queued = false
         if (this.#stopping) break
         this.#active = item
+        await this.#compacting
+        if (this.#stopping) break
         const fields = {id:item.id,workerId:this.job.id}
         try {
-          if (item.method === 'agent.getHistory' || this.persistent && item.method === 'agent.status.get') {
+          if (item.method === 'agent.getHistory' || this.persistent && (item.method === 'agent.status.get' || item.method?.startsWith('agent.context.'))) {
             const result = await this.read(item)
             if (!this.#stopping && this.#cancelled !== item.id) this.emit('reply',{...fields,result})
           } else if (item.method === 'agent.interrupt') {
@@ -337,6 +367,7 @@ class Worker {
             this.#pendingChat = []
             this.publish('agent.historyChanged',{})
             this.publish('agent.status.updated',this.status())
+            this.#startCompaction()
           }
           clearTimeout(this.#cancelTimer)
           this.#cancelTimer = undefined

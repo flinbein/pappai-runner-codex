@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 
 const log = process.argv[2]
 let threadId, turnId, sessionLogin
+let compactions = 0
 const send = value => process.stdout.write(JSON.stringify(value) + '\n')
 const complete = status => send({method:'turn/completed', params:{threadId, turn:{id:turnId,status,items:[]}}})
 for await (const line of createInterface({input:process.stdin})) {
@@ -67,6 +68,15 @@ for await (const line of createInterface({input:process.stdin})) {
   if (method === 'turn/steer') {
     if (params.expectedTurnId !== turnId || params.threadId !== threadId) throw Error('wrong steer target')
     ok({turnId})
+  }
+  if (method === 'thread/compact/start') {
+    turnId=randomUUID()
+    const successful=++compactions === 2
+    send({method:'item/completed',params:{threadId,turnId,item:{type:'contextCompaction'}}})
+    if (successful) send({method:'thread/tokenUsage/updated',params:{threadId,turnId,
+      tokenUsage:{last:{totalTokens:45},total:{totalTokens:900},modelContextWindow:100}}})
+    complete(successful ? 'completed' : 'failed')
+    ok({})
   }
   if (method === 'turn/interrupt') { complete('interrupted'); ok({}) }
 }

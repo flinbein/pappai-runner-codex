@@ -15,6 +15,8 @@ export class AppServer {
   #requests = new Map()
   #serial = 0
   #turn
+  #compaction
+  onNotification
   #failure
   #closing
   #ended = Promise.withResolvers()
@@ -32,6 +34,7 @@ export class AppServer {
       this.#failure = error
       for (const pending of this.#requests.values()) pending.reject(error)
       this.#requests.clear()
+      this.#compaction?.done.reject(error)
       this.#turn?.done.reject(error)
       this.#turn?.ready.resolve(null)
       if (!this.#closing) onLoss(error)
@@ -93,6 +96,16 @@ export class AppServer {
     }
     const active = this.#turn
     const {method,params} = message
+    const compact = this.#compaction
+    const ownCompaction = compact && params?.threadId === compact.threadId
+    const compactionItem = method === 'item/completed' && params?.item?.type === 'contextCompaction'
+    if (ownCompaction && compactionItem) compact.completed = params
+    else this.onNotification?.(method,params)
+    if (ownCompaction && method === 'turn/completed') {
+      if (params.turn.status === 'completed' && compact.completed?.turnId === params.turn.id)
+        this.onNotification?.('item/completed',compact.completed)
+      compact.done.resolve(params.turn.status)
+    }
     if (!active || params?.threadId !== active.threadId ||
         (method !== 'item/completed' && method !== 'turn/completed')) return
     const id = method === 'turn/completed' ? params.turn.id : params.turnId
@@ -175,6 +188,20 @@ export class AppServer {
     } finally {
       active.ready.resolve(null)
       this.#turn = undefined
+    }
+  }
+
+  async compact(threadId) {
+    const done = Promise.withResolvers()
+    done.promise.catch(() => {})
+    this.#compaction = {threadId,done}
+    const deadline = setTimeout(() => done.reject(Error('Codex compaction completion timed out')),180_000)
+    try {
+      await this.rpc('thread/compact/start',{threadId})
+      return await done.promise
+    } finally {
+      clearTimeout(deadline)
+      this.#compaction = undefined
     }
   }
 

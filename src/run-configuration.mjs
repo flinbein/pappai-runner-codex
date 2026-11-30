@@ -33,7 +33,7 @@ const variant = (settings,executors) => object({settings,executors},['settings',
 export const runConfigurationSchema = {
   type:'object',$defs:{pattern},oneOf:[
     variant(oneShotSettings,object({mode:{const:'oneShot'},poolSize:{type:'integer',minimum:1,maximum:20},maxLifetimeMs:duration},['mode'])),
-    variant(object({...common,cwd:launchSettings.cwd}),object({mode:{const:'persistent'},idleTimeoutMs:{anyOf:[duration,{type:'null'}]},
+    variant(object({...common,cwd:launchSettings.cwd,trackContext:{type:'boolean'}}),object({mode:{const:'persistent'},idleTimeoutMs:{anyOf:[duration,{type:'null'}]},
       maxRestarts:{type:'integer',minimum:0,maximum:10}},['mode'])),
   ],
 }

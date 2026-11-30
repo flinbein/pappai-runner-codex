@@ -344,3 +344,45 @@ test('workspace tools forward requests as the assigned APP',async t => {
     await wait('exit',id)
   }
 })
+
+test('context compaction queues during a turn, merges requests and records only success',async t=>{
+  const h=await harness(t), first=h.start()
+  const job=makeJob('busy',{mode:'persistent',data:'hold',settings:{trackContext:true}})
+  first.host.receive({type:'dispatch',job})
+  await first.wait('started','busy')
+  const query=async (session,worker,id,method)=>{
+    session.host.receive({type:'notify',id:worker,notification:{chat:{id,method,data:{}}}})
+    return (await session.wait('reply',id)).result
+  }
+  const compact='agent.context.compact', status='agent.context.compaction.get'
+  assert.deepEqual(await query(first,'busy','request1',compact),{accepted:true})
+  assert.deepEqual(await query(first,'busy','duplicate',compact),{accepted:true})
+  assert.equal((await h.log()).some(e=>e.method==='thread/compact/start'),false)
+  first.host.receive({type:'notify',id:'busy',notification:{interrupt:'finish-hold'}})
+  await first.wait('written','busy')
+  const nextTurn=async id=>{
+    first.host.receive({type:'deliver',id:'busy',item:{id,from:'user',method:'agent.execute',data:'hello'}})
+    await first.wait('written',id)
+  }
+  await nextTurn('after-failure')
+  assert.deepEqual(await query(first,'busy','before-success',status),{lastCompactedAt:null})
+  assert.equal((await h.log()).filter(e=>e.method==='thread/compact/start').length,1)
+  await query(first,'busy','request2',compact)
+  await nextTurn('after-success')
+  const success=await query(first,'busy','success',status)
+  assert.ok(Date.parse(success.lastCompactedAt)>0)
+  assert.deepEqual(await query(first,'busy','measurement','agent.context.get'),{usedTokens:45,windowTokens:100,ratio:0.45})
+  const publications=first.messages.filter(m=>m.type==='request' && m.payload.params.event==='agent.context.updated')
+  assert.equal(publications.length,1)
+  assert.equal(publications[0].payload.params.to,undefined)
+  assert.equal(publications[0].payload.params.data.previous,null)
+  await query(first,'busy','request3',compact)
+  await nextTurn('after-second-failure')
+  assert.deepEqual(await query(first,'busy','same-success',status),success)
+  await first.host.close()
+  const resumed=h.start()
+  resumed.host.receive({type:'dispatch',job:{...job,id:'resumed',holdFirst:true}})
+  await resumed.wait('started','resumed')
+  assert.deepEqual(await query(resumed,'resumed','retained-time',status),success)
+  assert.equal((await query(resumed,'resumed','retained-measurement','agent.context.get')).ratio,0.45)
+})
