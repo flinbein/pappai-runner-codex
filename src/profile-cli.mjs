@@ -1,6 +1,13 @@
 import { fileURLToPath } from 'node:url';
 
 export const profileTerminalMethods = {
+  terminal: {
+    type:'method', terminal:true,
+    description:'Open an interactive Codex terminal using this PROFILE.',
+    doc:'Start a terminal on an enabled, authorized PROFILE. Your shell and local pappai MCP use your USER permissions. Your USER must be in PROFILE scope. An administrator with unrestricted access starts in /workspace with full container access.',
+    version:'1',
+    schema:{input:{type:'object',properties:{},additionalProperties:false}},
+  },
   authorize: {
     type:'method', terminal:true,
     description: 'Connect this PROFILE to ChatGPT using a device code.',

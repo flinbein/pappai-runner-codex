@@ -59,12 +59,12 @@ export async function sessionAuth(config, profileId, rotate) {
 
   return {
     getTokens: () => latest(null, true),
-    async refreshTokens(params) {
-      if (type !== 'chatgptAuthTokens' || params.reason !== 'unauthorized' || !lastToken ||
+    async refreshTokens(params, rejectedToken = lastToken) {
+      if (type !== 'chatgptAuthTokens' || params.reason !== 'unauthorized' || !rejectedToken ||
           (params.previousAccountId != null && params.previousAccountId !== chatgptAccountId)) {
         throw Error('Invalid subscription refresh request');
       }
-      const {type:_, ...tokens} = await latest(lastToken, false);
+      const {type:_, ...tokens} = await latest(rejectedToken, false);
       return tokens;
     },
   };

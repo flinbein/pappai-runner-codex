@@ -6,7 +6,7 @@ This external runner delivers [pappai](https://github.com/flinbein/pappai) event
 
 In the pappai workspace, choose **Add runner → npm**, enter `@flinbein/pappai-runner-codex`, and give the installation a name, such as `codex`. The host requires Linux x86_64, bubblewrap, npm, Node.js 24.2+ and a persistent private volume at `/run/pappai/private`.
 
-On first start the runner downloads the latest stable native Linux musl distribution from the public npm registry and verifies its executable version. It keeps each CLI release and the selected version in `/run/pappai/private/runners/<name>/tools/`. A restart uses the selected version offline. At startup the runner publishes the [schema for a complete named run variant](src/run-configuration.mjs), its persistent methods and the PROFILE terminal method.
+On first start the runner downloads the latest stable native Linux musl distribution from the public npm registry and verifies its executable version. It keeps each CLI release and the selected version in `/run/pappai/private/runners/<name>/tools/`. A restart uses the selected version offline. At startup the runner publishes the [schema for a complete named run variant](src/run-configuration.mjs), its persistent methods and the PROFILE terminal methods.
 
 Administrators can call these methods on the workspace (`~`). Substitute the installation name for `codex`.
 
@@ -56,6 +56,16 @@ The controller checks assignment access before an event reaches the model. Each 
 For a manual import, place a Codex `auth.json` in a directory the caller can read and call `codex.setup` on the PROFILE with `{"authFile":"/tmp/codex-auth.json"}`. The controller reads the regular file as the caller. Use `codex.status({})` to check the connection and `codex.remove({})` to remove it.
 
 The runner supports API keys and imported ChatGPT subscription credentials. Each installation stores its connection at `profiles/<profileId>/<runnerName>/` and coordinates token refresh across its APPs. The default installation named `codex` keeps its existing history under `state/`. Other installations keep their history under `state/instances/<runnerName>/`. Each subscription worker receives only short-lived credentials. The rotation test uses the native Codex CLI and a local OAuth test server.
+
+### Interactive PROFILE terminal
+
+On an enabled, authorized PROFILE, open **Methods → codex.terminal → Start** or run `pappai cli PROFILE_ID codex.terminal` from a USER terminal. Substitute your installation name for `codex`. The USER needs a method permit and a matching PROFILE scope entry. Each launch opens a private Codex session at the USER's configured `HOME`, or in private `/tmp` when unset. Its shell and stdio MCP use that USER's filesystem and permissions. Start with `pappai_discover`, inspect the feature with `pappai_help`, then invoke it with `pappai_call`.
+
+An unrestricted administrator can open the terminal outside PROFILE scope. Codex starts in `/workspace` with full container permissions. On the Codex **Folder access** screen press Enter on **Open restricted**. This keeps shared project settings and hooks disabled. The shell retains administrator access and MCP uses the administrator's USER identity.
+
+Both modes use temporary Codex homes and the selected native CLI release. The runner supplies model access through a session-specific Unix socket even if the USER has no network permission. The gateway authenticates Responses requests with the PROFILE's API key or renewable subscription and streams replies. Provider-hosted tools and references to saved PROFILE resources are unavailable. The controller closes the terminal and model channel when the originating connection ends or access is revoked.
+
+### APP run variants
 
 Each key in `run` names a complete variant with `settings` and `executors`. In a one-shot variant, define methods under `settings.methods` with optional `inputSchema` and `outputSchema`. The model receives the JSON input as its user message. Each invocation uses its own temporary thread. To process subscribed events, add `settings.events`, for example `{"cwd":"/tmp","instructions":"Summarize each incident."}`. This one handler receives the event name, source, subscription and data. Without it the runner acknowledges events without starting a model turn.
 

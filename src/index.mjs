@@ -2,6 +2,7 @@ import { RunnerHost } from './host.mjs'
 import { catalogModels, prepareWorker } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
 import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
+import { ProfileTerminals } from './profile-terminal.mjs'
 import { join } from 'node:path'
 import { CodexInstallation, runnerMethods } from './installation.mjs'
 import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
@@ -24,6 +25,7 @@ const installation = new CodexInstallation({
 function send(type,payload) {
   if (process.connected) process.send({type,payload},() => {})
 }
+const terminals = new ProfileTerminals(config,installation)
 const host = new RunnerHost(config,async (config,job) => {
   const codexExecutablePath=await installation.executable()
   if (!process.env.PAPPAI_EXEC_ENVIRONMENT_MODULE) throw Error('Update the pappai controller to enable native Codex tools')
@@ -49,6 +51,10 @@ async function modelChoices() {
 }
 async function runnerCall({id,method,data}) {
   try {
+    if (method==='@terminal.prepare' || method==='@terminal.close') {
+      const result = method==='@terminal.prepare' ? await terminals.prepare(data) : await terminals.closeSession(data?.session)
+      return send('runnerReply',{id,result})
+    }
     if (method==='@template.createForm' || method==='@template.generate') {
       const models=await modelChoices()
       const result=method==='@template.createForm' ? templateForm(data.template,data.context,models) :
@@ -67,7 +73,7 @@ async function runnerCall({id,method,data}) {
   } catch (error) { send('runnerReply',{id,error:error.message}) }
 }
 async function close() {
-  await Promise.all([installation.close(),host.close()])
+  await Promise.all([installation.close(),host.close(),terminals.close()])
   if (process.connected) process.disconnect()
 }
 process.on('message', message => {
