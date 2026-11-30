@@ -73,6 +73,11 @@ test('persistent delivery honours holdFirst and resumes the APP thread across ho
   assert.equal((await next.wait('reply','c')).result,'reply-hello')
   const log=await h.log()
   assert.equal(log.filter(e => e.method === 'thread/start').length,1)
+  for (const method of ['thread/start','thread/resume']) {
+    const instructions = log.find(e => e.method === method).params.developerInstructions
+    assert.ok(instructions.includes('$.session.message'))
+    assert.ok(instructions.includes('data.sender'))
+  }
   assert.equal(log.find(e => e.method === 'thread/resume').params.threadId,log.find(e => e.accepted).accepted)
   assert.deepEqual(JSON.parse(log.find(e => e.method === 'turn/start').params.input[0].text),
     {from:'source',event:'changed',subscription:'mine',data:1,messageId:'a'})
