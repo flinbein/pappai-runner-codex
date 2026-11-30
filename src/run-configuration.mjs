@@ -25,7 +25,7 @@ const method = object({
   inputSchema:schema,outputSchema:schema,
 })
 const methods = {type:'object',minProperties:1,maxProperties:512,propertyNames:{
-  pattern:'^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$',not:{enum:['agent.getHistory','agent.interrupt','agent.sendMessage']},
+  pattern:'^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$',not:{enum:['agent.getHistory','agent.interrupt','agent.sendMessage','agent.usage.get','agent.usage.clear']},
 },additionalProperties:method}
 const oneShotSettings = {...object({...common,methods,events:object(launchSettings)}),
   anyOf:[{properties:{methods:{}},required:['methods']},{properties:{events:{}},required:['events']}]}

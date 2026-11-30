@@ -110,7 +110,8 @@ class Worker {
   #started = false
   #outgoing = new Map()
 
-  constructor(job,emit) {
+  constructor(job,emit,usage) {
+    this.usage=usage
     this.job = job
     this.emit = (type,fields={}) => emit(type,{appId:job.appId,id:job.id,...fields})
     this.persistent = job.mode === 'persistent'
@@ -297,6 +298,11 @@ class Worker {
         ...spec.threadParams,
       }
       let stored = this.persistent && await savedThread(spec.stateFile)
+      const initialThread = stored
+      if (this.usage) client.onUsage = event => {
+        try { this.usage.observe(this.job.appId,event,{seed:initialThread===event.threadId}) }
+        catch { this.emit('stderr',{data:Buffer.from('Unable to record Codex token usage\n').toString('base64')}) }
+      }
       const response = stored
         ? await client.rpc('thread/resume',{...params,threadId:stored,excludeTurns:true})
         : await client.rpc('thread/start',{...params,ephemeral:!this.persistent,dynamicTools})
@@ -400,7 +406,8 @@ export class RunnerHost {
   #workers = new Map()
   #closing = false
 
-  constructor(config,prepare,emit) {
+  constructor(config,prepare,emit,usage) {
+    this.usage=usage
     this.config = config
     this.prepare = prepare
     this.emit = emit
@@ -414,7 +421,7 @@ export class RunnerHost {
         this.emit('exit',{appId:job.appId,id:job.id,startFailed:true,issue:'Codex worker already active or closing'})
         return
       }
-      const worker = new Worker(job,this.emit)
+      const worker = new Worker(job,this.emit,this.usage)
       this.#workers.set(job.id,worker)
       worker.done = worker.run(this.config,this.prepare).finally(() => this.#workers.delete(job.id))
       return
