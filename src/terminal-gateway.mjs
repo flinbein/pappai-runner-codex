@@ -1,0 +1,134 @@
+import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+const maxBody = 32 * 1024 * 1024;
+
+function endpoint(baseUrl, subscription) {
+  const url = new URL(baseUrl ?? (subscription ? 'https://chatgpt.com/backend-api/codex' : 'https://api.openai.com/v1'));
+  if (url.username || url.password || url.search || url.hash ||
+      !(url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(url.hostname))) {
+    throw Error('Invalid administrator model endpoint');
+  }
+  url.pathname = url.pathname.replace(/\/$/,'') + '/responses';
+  return url;
+}
+
+class RequestError extends Error {
+  constructor(status) { super(); this.status = status; }
+}
+
+async function modelInput(request) {
+  if (request.headers['content-encoding'] || request.headers['content-type']?.split(';')[0] !== 'application/json') {
+    throw new RequestError(415);
+  }
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    if ((bytes += chunk.length) > maxBody) throw new RequestError(413);
+    chunks.push(chunk);
+  }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw new RequestError(400); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new RequestError(400);
+  // A shared PROFILE may pay for turns, but must never become a way to look
+  // up another user's saved responses, conversations, files or tool resources.
+  if (body.previous_response_id || body.conversation || body.prompt || body.background ||
+      (body.tools !== undefined && !Array.isArray(body.tools))) {
+    throw new RequestError(400);
+  }
+  const tools = [...(body.tools ?? [])];
+  for (const item of Array.isArray(body.input) ? body.input : []) {
+    if (item?.type === 'additional_tools') {
+      if (!Array.isArray(item.tools)) throw new RequestError(400);
+      for (const tool of item.tools) tools.push(tool);
+    }
+  }
+  while (tools.length) {
+    const tool = tools.pop();
+    if (!['function','custom','namespace','tool_search'].includes(tool?.type) ||
+        tool.type === 'tool_search' && tool.execution !== 'client') throw new RequestError(400);
+    if (tool.type === 'namespace') {
+      if (!Array.isArray(tool.tools)) throw new RequestError(400);
+      for (const child of tool.tools) tools.push(child);
+    }
+  }
+  const pending = [body.input];
+  while (pending.length) {
+    const part = pending.pop();
+    if (part && typeof part === 'object') {
+      // Tool schemas can legitimately use parameter names such as file_id.
+      if (part.type === 'additional_tools') continue;
+      if (part.file_id || part.file_url || part.type === 'item_reference' ||
+          part.image_url && (typeof part.image_url !== 'string' || !part.image_url.startsWith('data:'))) {
+        throw new RequestError(400);
+      }
+      for (const value of Object.values(part)) pending.push(value);
+    }
+  }
+  body.store = false;
+  return JSON.stringify(body);
+}
+
+export async function openModelGateway(socket, auth, baseUrl, lifetime) {
+  // Validate before listening. No per-request input selects the destination.
+  const apiUrl = endpoint(baseUrl,false), subscriptionUrl = endpoint(baseUrl,true);
+  let inflight = 0;
+  const server = createServer({maxHeaderSize:16384},async (req,res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/responses') { res.writeHead(404).end(); return; }
+    if (req.headers.authorization || req.headers['chatgpt-account-id'] || req.headers['proxy-authorization']) {
+      res.writeHead(400).end(); return;
+    }
+    if (inflight >= 4) { res.writeHead(429).end(); return; }
+    ++inflight;
+    const closed = new AbortController();
+    const signal = AbortSignal.any([lifetime,closed.signal]);
+    const cancel = () => closed.abort();
+    res.once('close',cancel);
+    try {
+      const body = await modelInput(req);
+      const login = await auth.getTokens();
+      const subscription = login.type === 'chatgptAuthTokens';
+      function post(tokens) {
+        signal.throwIfAborted();
+        const headers = {'content-type':'application/json',accept:'text/event-stream',
+          authorization:'Bearer ' + (subscription ? tokens.accessToken : tokens.apiKey)};
+        if (subscription) {
+          headers['chatgpt-account-id'] = tokens.chatgptAccountId;
+          headers.originator = 'codex_cli_rs';
+          headers['OpenAI-Beta'] = 'responses=experimental';
+        }
+        return fetch(subscription ? subscriptionUrl : apiUrl,{method:'POST',headers,body,signal,redirect:'manual'});
+      }
+      let upstream = await post(login);
+      if (upstream.status === 401 && subscription) {
+        await upstream.body?.cancel();
+        signal.throwIfAborted();
+        const tokens = await auth.refreshTokens({reason:'unauthorized',previousAccountId:login.chatgptAccountId},login.accessToken);
+        upstream = await post(tokens);
+      }
+      if (!upstream.ok || !upstream.body) {
+        await upstream.body?.cancel();
+        throw new RequestError(upstream.status >= 400 ? upstream.status : 502);
+      }
+      res.writeHead(upstream.status,{'content-type':upstream.headers.get('content-type') || 'text/event-stream'});
+      res.flushHeaders();
+      await pipeline(Readable.fromWeb(upstream.body),res,{signal});
+    } catch (error) {
+      if (!res.headersSent && !res.destroyed) res.writeHead(error.status ?? 502).end();
+      else res.destroy();
+    } finally {
+      res.off('close',cancel);
+      --inflight;
+    }
+  });
+  await new Promise((resolve,reject) => {
+    server.once('error',reject);
+    server.listen(socket,resolve);
+  });
+  return () => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  });
+}
