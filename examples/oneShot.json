@@ -5,6 +5,7 @@
         "instructions": "Complete the assignment in the input field. Reply in the user's language.",
         "methods": {
           "agent.execute": {
+            "cwd": "/tmp",
             "description": "Complete a text assignment",
             "version": "1",
             "inputSchema": {

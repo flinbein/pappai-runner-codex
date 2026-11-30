@@ -2,6 +2,7 @@
   "run": {
     "asAgent": {
       "settings": {
+        "cwd": "/tmp",
         "instructions": "Read each workspace event and summarize the change."
       },
       "executors": {

@@ -1,3 +1,4 @@
+import {posix} from 'node:path'
 import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import {runConfigurationSchema} from './run-configuration.mjs'
@@ -13,7 +14,7 @@ const matches=ajv.compile(runConfigurationSchema)
 const object=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false})
 const field=(type,key,label,required=false)=>({type,key,label,required})
 const warning=text=>({type:'paragraph',level:'warning',text})
-const empty={instructions:'',model:'',effort:''}
+const empty={instructions:'',cwd:'',model:'',effort:''}
 const dialect='https://json-schema.org/draft/2020-12/schema'
 const methodName={type:'string',pattern:'^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$',
   not:{enum:['agent.sendMessage','agent.getHistory','agent.interrupt']}}
@@ -50,10 +51,10 @@ function modelFields(models) {
   const allowed=new Map([['',defaultEfforts],...[...catalog].map(([key,m])=>[key,m.efforts])])
   const choices=[{value:'',label:'Default'},...[...catalog].map(([value,m])=>({value,label:m.label}))]
   const efforts=[...new Set([...allowed.values()].flat())]
-  const elements=[field('textarea','instructions','Instructions'),{...field('select','model','Model'),choices},
+  const elements=[field('textarea','instructions','Instructions'),field('directory','cwd','Working directory',true),{...field('select','model','Model'),choices},
     {...field('select','effort','Reasoning effort'),choices:[{value:'',label:'Default'},...efforts.map(value=>({
       value,label:value,visibleWhen:{select:'/model',in:[...allowed].filter(([,list])=>list.includes(value)).map(([key])=>key)}}))]}]
-  const properties={instructions:{type:'string'},model:{enum:[...allowed.keys()]},effort:{enum:['',...efforts]}}
+  const properties={cwd:{type:'string',pattern:'^/',minLength:1},instructions:{type:'string'},model:{enum:[...allowed.keys()]},effort:{enum:['',...efforts]}}
   const allOf=[...allowed].map(([key,list])=>({if:key==='' ? {properties:{model:{const:''}}} :
     {properties:{model:{const:key}},required:['model']},then:{properties:{effort:{enum:['',...list]}}}}))
   return {elements,properties,allOf}
@@ -74,6 +75,7 @@ function descriptor(template,context,models) {
       if (typeof value[key]==='string') data[key]=value[key]
       else if (key==='instructions' && typeof value.instructions?.value==='string') data.instructions=value.instructions.value
     }
+    if (context.file) data.cwd=posix.resolve(posix.dirname(context.file),data.cwd || '.')
     return data
   }
   const patternWarning=warning('Applying this form replaces Pattern instructions with plain text and removes substitutions.')
@@ -81,14 +83,14 @@ function descriptor(template,context,models) {
   const handlers=[settings,...Object.values(settings.methods ?? {}),settings.events].filter(Boolean)
   if (handlers.some(h=>['model','effort'].some(k=>typeof h[k]==='object')))
     elements.push(warning('Applying replaces model and reasoning effort Patterns in the edited fields.'))
-  const handlerSchema={...object(properties),allOf}
+  const handlerSchema={...object(properties,['cwd']),allOf}
   if (template==='persistentAgent') {
     elements.push(fields[0],...(isPattern(settings) ? [patternWarning] : []),...fields.slice(1))
     return {elements,formData:handler(settings),schema:handlerSchema}
   }
   const schemaValue={anyOf:[{type:'object'},{type:'boolean'}]}
   const rowSchema={...object({name:methodName,description:{type:'string',maxLength:255},...properties,
-    inputSchema:schemaValue,outputSchema:schemaValue},['name']),allOf}
+    inputSchema:schemaValue,outputSchema:schemaValue},['name','cwd']),allOf}
   const methods=Object.entries(settings.methods ?? {}).map(([name,m])=>({name,description:m.description ?? '',...handler(m),
     ...(m.inputSchema!==undefined && {inputSchema:m.inputSchema}),...(m.outputSchema!==undefined && {outputSchema:m.outputSchema})}))
   const newItem={name:'',description:'',...empty}
@@ -100,7 +102,7 @@ function descriptor(template,context,models) {
       visibleWhen:{select:'/handleIncomingEvents',in:[true]},elements:[fields[0],...(isPattern(settings.events) ? [patternWarning] : []),...fields.slice(1)]})
   const formData={methods:old ? methods : [{...newItem,name:'run'}],handleIncomingEvents:!!settings.events,events:handler(settings.events)}
   const schema={...object({methods:{type:'array',items:rowSchema,maxItems:512},handleIncomingEvents:{type:'boolean'},events:{}},['methods','handleIncomingEvents']),
-    if:{properties:{handleIncomingEvents:{const:true}}},then:{properties:{events:handlerSchema}},
+    if:{properties:{handleIncomingEvents:{const:true}}},then:{required:['events'],properties:{events:handlerSchema}},
     else:{properties:{methods:{type:'array',minItems:1}}}}
   return {elements,formData,schema}
 }

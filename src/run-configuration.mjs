@@ -17,22 +17,23 @@ const modelSettings = {
   effort:patterned(settingsSchema.properties.effort),
   instructions:patternRef,
 }
+const launchSettings = {...modelSettings,cwd:{type:'string',minLength:1}}
 const common = {...modelSettings,mcp:settingsSchema.properties.mcp}
 const method = object({
-  ...modelSettings,
+  ...launchSettings,
   description:{type:'string',maxLength:255},version:{type:'string',minLength:1},doc:string,
   inputSchema:schema,outputSchema:schema,
 })
 const methods = {type:'object',minProperties:1,maxProperties:512,propertyNames:{
   pattern:'^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$',not:{enum:['agent.getHistory','agent.interrupt','agent.sendMessage']},
 },additionalProperties:method}
-const oneShotSettings = {...object({...common,methods,events:object(modelSettings)}),
+const oneShotSettings = {...object({...common,methods,events:object(launchSettings)}),
   anyOf:[{properties:{methods:{}},required:['methods']},{properties:{events:{}},required:['events']}]}
 const variant = (settings,executors) => object({settings,executors},['settings','executors'])
 export const runConfigurationSchema = {
   type:'object',$defs:{pattern},oneOf:[
     variant(oneShotSettings,object({mode:{const:'oneShot'},poolSize:{type:'integer',minimum:1,maximum:20},maxLifetimeMs:duration},['mode'])),
-    variant(object(common),object({mode:{const:'persistent'},idleTimeoutMs:{anyOf:[duration,{type:'null'}]},
+    variant(object({...common,cwd:launchSettings.cwd}),object({mode:{const:'persistent'},idleTimeoutMs:{anyOf:[duration,{type:'null'}]},
       maxRestarts:{type:'integer',minimum:0,maximum:10}},['mode'])),
   ],
 }

@@ -107,8 +107,8 @@ test('the host announces methods and replies during bootstrap', {timeout:10000},
   const data={template:'persistentAgent',context:{readDenied:true}};
   const {result:form}=await call('@template.createForm',data);
   assert.ok(form.elements.some(e=>e.level==='warning'));
-  const {result:manifest}=await call('@template.generate',{...data,formData:form.formData});
-  assert.deepEqual(manifest.run.persistentAgent,{settings:{},executors:{mode:'persistent'}});
+  const {result:manifest}=await call('@template.generate',{...data,formData:{...form.formData,cwd:"/tmp"}});
+  assert.deepEqual(manifest.run.persistentAgent,{settings:{cwd:"/tmp"},executors:{mode:'persistent'}});
   assert.match((await call('@cli.prepare',{})).error,/Invalid PROFILE/);
   if (native) {
     const {result} = await call('@cli.prepare',{feature:'authorize',node:'profile-id',input:{}});

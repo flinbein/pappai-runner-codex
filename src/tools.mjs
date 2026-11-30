@@ -4,6 +4,7 @@ const timeoutMs = {type:'integer',minimum:1,maximum:86400000}
 const size = {type:'integer',minimum:1,maximum:1000}
 const streamId = {id:string}
 const definitions = [
+  ['shell','Run a shell command in the configured APP working directory inside its pappai filesystem sandbox. Returns exitCode, stdout and stderr.',{command:{type:'string',minLength:1,maxLength:65536}},['command']],
   ['me','Return the id, parentId, type and name of the APP making this request.',{},[]],
   ['discover','List workspace nodes that this APP can discover. Use their IDs with pappai_help.',{},[]],
   ['help','Read the public contract of a visible node. Set features to true for all names, or select names and request their schema and documentation.',{node:string,
