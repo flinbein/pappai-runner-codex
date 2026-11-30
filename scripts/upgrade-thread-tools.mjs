@@ -8,7 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { dynamicTools } from '../src/tools.mjs'
 
-const workspaceNames = new Set(['pappai_dir',...dynamicTools.map(tool => tool.name)])
+const retired=['pappai_shell',...['open','read','write','close_input','resize','cancel'].map(name=>'pappai_stream_'+name)]
+const workspaceNames = new Set(['pappai_dir',...retired,...dynamicTools.map(tool => tool.name)])
 
 function updatedCatalog(tools) {
   const base = tools?.find(tool => !tool.namespace && ['pappai_dir','pappai_discover'].includes(tool.name))
@@ -67,6 +68,8 @@ export async function upgradeThreadTools(state) {
     const rowsFor = db.prepare('SELECT * FROM thread_dynamic_tools WHERE thread_id=? ORDER BY position')
     const update = db.prepare('UPDATE thread_dynamic_tools SET name=?,description=?,input_schema=? WHERE thread_id=? AND position=?')
     for (const row of existing) {
+      db.prepare('DELETE FROM thread_dynamic_tools WHERE thread_id=? AND namespace IS NULL AND name IN ('+
+        retired.map(()=>'?').join(',')+')').run(row.thread_id,...retired)
       const rows = rowsFor.all(row.thread_id)
       let position = rows.at(-1).position
       const columns = Object.keys(row)

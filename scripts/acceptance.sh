@@ -8,7 +8,7 @@ git init -q "$tmp/controller"
 git -C "$tmp/controller" fetch -q --depth=1 https://github.com/flinbein/pappai.git "$PAPPAI_REVISION"
 git -C "$tmp/controller" checkout -q --detach FETCH_HEAD
 docker build -t runner-codex-acceptance "$tmp/controller"
-archive=$(npm pack --silent --pack-destination "$tmp" @openai/codex@0.170.0-linux-x64)
+archive=$(npm pack --silent --pack-destination "$tmp" @openai/codex@0.172.0-linux-x64)
 tar -xzf "$tmp/$archive" -C "$tmp"
 npm install --prefix "$tmp/install" --no-audit --no-fund --ignore-scripts "$PWD/artifact/package.tgz"
 sandbox=(--rm --init --network none --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined)

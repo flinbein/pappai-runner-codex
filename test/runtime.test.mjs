@@ -77,7 +77,7 @@ test('persistent delivery honours holdFirst and resumes the APP thread across ho
     const instructions = log.find(e => e.method === method).params.developerInstructions
     assert.ok(instructions.includes('$.session.message'))
     assert.ok(instructions.includes('data.sender'))
-    assert.match(instructions,/pappai_shell/)
+    assert.match(instructions,/exec_command/)
     assert.match(instructions,/initial working directory is "\/workspace"/)
   }
   assert.equal(log.find(e => e.method === 'thread/resume').params.threadId,log.find(e => e.accepted).accepted)
@@ -321,15 +321,11 @@ test('a methods-only agent acknowledges an event without starting Codex',async t
   assert.equal((await wait('exit','event')).issue,undefined)
 })
 
-test('me and stream tools forward requests as the assigned APP',async t => {
+test('workspace tools forward requests as the assigned APP',async t => {
   const h=await harness(t), {host,wait,messages}=h.start()
   const cases=[
     ['me','me',{}],
-    ['stream_open','stream.open',{node:'target',method:'cmd',input:{},mode:'terminal'}],
-    ['stream_open','stream.open',{node:'target',method:'cmd',input:{},mode:'pipe'}],
-    ['stream_read','stream.read',{id:'stream'}],['stream_write','stream.write',{id:'stream',data:'AP8='}],
-    ['stream_resize','stream.resize',{id:'stream',cols:80,rows:24}],
-    ['stream_close_input','stream.closeInput',{id:'stream'}],['stream_cancel','stream.cancel',{id:'stream'}],
+    ['call','call',{node:'target',method:'cmd',data:{}}],
   ]
   for (const [index,[tool,method,params]] of cases.entries()) {
     const id='tools-'+index

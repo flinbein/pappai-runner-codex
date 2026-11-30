@@ -18,11 +18,8 @@ const persistentMessageInstructions = [
 
 function appShellInstructions(cwd) {
   return [
-    "You have two filesystem contexts. Codex's read-only /work environment hosts the control process.",
-    "Use the pappai_shell tool for operations on APP files. The controller executes it in a separate APP sandbox.",
-    "Its initial working directory is " + JSON.stringify(cwd) + ". Relative filenames resolve there.",
-    "For a requested file creation or edit, perform it using pappai_shell and check exitCode and stderr.",
-    "Report success or an access error based on the actual tool result. The native read-only label does not describe the APP filesystem.",
+    "Use exec_command for APP files and programs. Your initial working directory is " + JSON.stringify(cwd) + ".",
+    "Use pappai_help to inspect method modes. Use pappai_call for JSON methods and pappai cli for terminal or pipe methods.",
   ].join(' ')
 }
 
@@ -142,7 +139,9 @@ class Worker {
       this.emit('request',{id,workerId:this.job.id,method,params})
       const response = await pending.promise
       const error = Object.hasOwn(response,'error')
-      const text = error ? String(response.error?.message ?? 'Workspace request failed') : JSON.stringify(response.result ?? null)
+      let text = error ? String(response.error?.message ?? 'Workspace request failed') : JSON.stringify(response.result ?? null)
+      if (error && method==='call' && text==='Method requires a stream')
+        text+=': inspect the feature with pappai_help, then run pappai cli --terminal NODE METHOD [JSON] or pappai cli --pipe NODE METHOD [JSON].'
       if (Buffer.byteLength(text) > 1024 * 1024) return {success:false,contentItems:[{type:'inputText',text:'Workspace result exceeds 1 MiB'}]}
       return {success:!error,contentItems:[{type:'inputText',text}]}
     } finally {
@@ -251,6 +250,10 @@ class Worker {
       const client = this.#client = new AppServer(spec,error => this.stop(error.message),params => this.#tool(params),
         bytes => this.emit('stderr',{data:bytes.toString('base64')}))
       await client.initialize()
+      if (spec.environment) {
+        spec.environment.disconnected.then(()=>{if(!this.#stopping)this.stop('APP execution environment disconnected')})
+        await client.rpc('environment/add',spec.environment.registration)
+      }
       if (this.#stopping) return
       const handler = this.persistent ? undefined : this.job.method
         ? settings.methods?.[this.job.method] : settings.events
@@ -295,6 +298,10 @@ class Worker {
             throw Error('No active Codex turn')
           } else if (this.#cancelled !== item.id) {
             const {params:request,validate} = turnRequest(threadId,item,settings,effort,this.persistent)
+            if (spec.environment) {
+              request.environments=[{environmentId:'app',cwd:appCwd}]
+              request.sandboxPolicy={type:'externalSandbox',networkAccess:this.job.sandbox.network?'enabled':'restricted'}
+            }
             this.#turnItem = item
             this.publish('agent.status.updated',this.status())
             const record = await client.turn(request,async () => {
@@ -346,6 +353,7 @@ class Worker {
       clearTimeout(lifetime)
       this.#stopping = true
       const stopped = await this.#client?.close()
+      try { await spec?.environment?.close() } catch { this.#issue ??= 'APP environment cleanup failed' }
       if (stopped === false) this.#issue = 'Codex executor stop could not be confirmed'
       else {
         try { await spec?.cleanup() } catch { this.#issue ??= 'Codex worker cleanup failed' }

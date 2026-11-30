@@ -35,11 +35,11 @@ async function privateDir(path) {
   return path;
 }
 
-function configToml(modelBaseUrl, codeMode) {
+function configToml(modelBaseUrl, codeMode, appTools) {
   const lines = [
     'approval_policy="never"', 'default_permissions="pappai"', 'web_search="disabled"',
     'cli_auth_credentials_store="file"', 'mcp_oauth_credentials_store="file"',
-    'check_for_update_on_startup=false', 'project_doc_max_bytes=0',
+    'check_for_update_on_startup=false', 'project_doc_max_bytes=' + (appTools ? 32768 : 0),
   ];
   if (modelBaseUrl !== undefined) {
     const url = new URL(modelBaseUrl);
@@ -48,7 +48,7 @@ function configToml(modelBaseUrl, codeMode) {
       throw new Error('Invalid administrator model endpoint');
     }
     lines.push('model_provider="pappai"', '[model_providers.pappai]', 'name="pappai"',
-      'wire_api="responses"', 'requires_openai_auth=true', 'supports_websockets=false',
+      'wire_api="responses"', 'requires_openai_auth=true', 'supports_websockets='+Boolean(appTools),
       `base_url=${JSON.stringify(url.href)}`);
   }
   return [...lines,
@@ -57,8 +57,9 @@ function configToml(modelBaseUrl, codeMode) {
     '[features]', `code_mode=${codeMode}`, `code_mode_host=${codeMode}`,
     ...['apps','browser_use','browser_use_external',
       'computer_use','goals','hooks','image_generation','in_app_browser','memories','multi_agent_v2',
-      'plugins','remote_plugin','shell_snapshot','shell_tool','skill_search','unified_exec','view_image',
+      'plugins','remote_plugin','shell_snapshot','skill_search',
       'workspace_dependencies'].map(key => `${key}=false`),
+    ...['shell_tool','unified_exec','view_image'].map(key=>key+'='+Boolean(appTools)),
     'skip_host_skill_discovery=true', '[agents]', 'enabled=false', '[analytics]', 'enabled=false',
     '[feedback]', 'enabled=false', '',
   ].join('\n');
@@ -88,7 +89,7 @@ async function namespace(config, state, profileOwner, mcp) {
     throw new Error('Runner state must be below /run/pappai/private');
   }
   const root = await privateDir(config.stateDir);
-  const toml = configToml(config.modelBaseUrl, codeModeHost !== null);
+  const toml = configToml(config.modelBaseUrl, codeModeHost !== null, config.appTools);
   const run = await mkdtemp(join(root, 'run-'));
   const cleanup = () => rm(run, { recursive: true, force: true });
   try {
@@ -99,7 +100,7 @@ async function namespace(config, state, profileOwner, mcp) {
 
     // This root has no shell, package manager, project checkout or system Codex settings.
     // The shared network is the app-server's service channel. Model tools run with a
-    // separate, network-disabled permission profile and no selected environment.
+    // a separately selected APP environment. Control-only clients have no tools there.
     const args = ['--unshare-all', '--unshare-user', '--share-net', '--cap-drop', 'ALL',
       '--die-with-parent', '--new-session', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
       '--dir', work, '--tmpfs', '/state', '--dir', home, '--dir', '/state/home', '--ro-bind', binary, cliPath,
@@ -119,6 +120,7 @@ async function namespace(config, state, profileOwner, mcp) {
     args.push('--remount-ro', '/', '--chdir', work, '--clearenv', '--setenv', 'HOME', '/state/home',
       '--setenv', 'CODEX_HOME', home, '--setenv', 'CODEX_SQLITE_HOME', '/state/sqlite',
       '--setenv', 'PATH', '/opt/codex/bin', '--setenv', 'TMPDIR', '/tmp');
+    if (config.appTools) args.push('--setenv','CODEX_EXEC_SERVER_URL','none');
     if (profileOwner) args.push('--setenv', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', profileOwner.endpoint);
     args.push('--', cliPath, 'app-server', '--stdio', '--strict-config');
     return {

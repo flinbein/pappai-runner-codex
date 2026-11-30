@@ -6,6 +6,9 @@ import { join } from 'node:path'
 import { CodexInstallation, runnerMethods } from './installation.mjs'
 import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
 import { templates, templateForm, generateTemplate } from './templates.mjs'
+import { upgradeThreadTools } from '../scripts/upgrade-thread-tools.mjs'
+import { stat } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 
 if (typeof process.send !== 'function') throw Error('Start the Codex runner through the pappai runner registry')
@@ -23,7 +26,16 @@ function send(type,payload) {
 }
 const host = new RunnerHost(config,async (config,job) => {
   const codexExecutablePath=await installation.executable()
-  return prepareWorker({...config,codexExecutablePath},job)
+  if (!process.env.PAPPAI_EXEC_ENVIRONMENT_MODULE) throw Error('Update the pappai controller to enable native Codex tools')
+  const {openExecEnvironment}=await import(process.env.PAPPAI_EXEC_ENVIRONMENT_MODULE)
+  const spec=await prepareWorker({...config,codexExecutablePath,appTools:true},job)
+  try {
+    if (spec.stateFile && await stat(spec.stateFile).catch(e=>{if(e.code!=='ENOENT')throw e}))
+      await upgradeThreadTools(dirname(spec.stateFile))
+    const handler=job.method ? job.settings.methods?.[job.method] : job.settings.events
+    spec.environment=await openExecEnvironment(job,codexExecutablePath,handler?.cwd ?? job.settings.cwd)
+    return spec
+  } catch (error) {await spec.cleanup(); throw error}
 },send)
 let cachedModels
 async function modelChoices() {
