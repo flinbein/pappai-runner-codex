@@ -110,6 +110,8 @@ process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
 send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,persistentAppMethods:modelMethods,methods:runnerMethods,profileTerminalMethods,
+  appDocuments:{agent:{version:'1',description:'Methods and events for managing a Codex agent.',
+    doc:'Read the features advertised by this APP to see which agent operations are available. Persistent agents also expose chat and session controls.'}},
   templates:templates.map(t=>({...t,readManifest:true}))})
 attachProfileMethods(config)
 void installation.start().catch(()=>{}) // getVersion and waiting workers expose the issue
