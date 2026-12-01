@@ -15,3 +15,16 @@ test('complete Codex variants match their mode and reject unsupported nested set
     {...shot,settings:{events:{instructions:'Process.',outputSchema:true}}}, {...shot,settings:{unknown:true}}])
     assert.equal(validate(variant),false)
 })
+
+test('imagegen must be true when present on persistent settings or a one-shot handler',()=>{
+  const validate=new Ajv2020({strict:true}).compile(runConfigurationSchema)
+  for (const imagegen of [true,false,'true',null]) {
+    const handler={cwd:'/tmp',imagegen}
+    for (const variant of [
+      {executors:{mode:'persistent'},settings:handler},
+      {executors:{mode:'oneShot'},settings:{methods:{run:handler}}},
+      {executors:{mode:'oneShot'},settings:{events:handler}},
+    ]) assert.equal(validate(variant),imagegen===true,JSON.stringify(validate.errors))
+  }
+  assert.equal(validate({executors:{mode:'oneShot'},settings:{imagegen:true,events:{}}}),false)
+})

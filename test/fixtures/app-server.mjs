@@ -13,7 +13,7 @@ for await (const line of createInterface({input:process.stdin})) {
   const {method,id,params,result} = JSON.parse(line)
   if (!method) {
     if (id === 'dynamic') {
-      send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',text:result.contentItems[0].text}}})
+      send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',text:result?.contentItems[0].text ?? 'tool rejected'}}})
       complete('completed')
     }
     if (id === 'refresh') {
@@ -31,7 +31,7 @@ for await (const line of createInterface({input:process.stdin})) {
     sessionLogin=id
     send({method:'account/chatgptAuthTokens/refresh',id:'refresh',params:{reason:'unauthorized',previousAccountId:'work'}})
   }
-  if (method === 'thread/start') { threadId=randomUUID(); ok({thread:{id:threadId}}) }
+  if (method === 'thread/start') { threadId=randomUUID(); ok({thread:{id:threadId,createdAt:1700000000}}) }
   if (method === 'thread/resume') {
     threadId=params.threadId
     if (!readFileSync(log,'utf8').includes('"accepted":"' + threadId + '"')) {
@@ -74,6 +74,12 @@ for await (const line of createInterface({input:process.stdin})) {
     const reply=data === 'invalid' ? '{"result":"wrong"}' : data === 'malformed' ? '{' :
       params.outputSchema ? '{"result":7}' : 'reply-' + data
     if (data === 'tool' || data?.tool) {
+      if (data.generated) {
+        const {foreignThread,foreignTurn,failure,savedPath} = data.generated
+        send({method:'item/completed',params:{threadId:foreignThread ? 'another-thread' : threadId,
+          turnId:foreignTurn ? 'another-turn' : turnId,item:{type:'imageGeneration',id:'image-1',
+            status:'completed',failure,savedPath,result:'PRIVATE_IMAGE_BASE64'}}})
+      }
       send({method:'item/tool/call',id:'dynamic',params:{threadId,turnId,tool:data?.tool ?? 'pappai_call',callId:'tool-1',
         arguments:data?.params ?? {node:'target',method:'read',data:1}}})
     } else if (data !== 'hold' && data?.input !== 'hold') {

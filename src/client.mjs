@@ -18,6 +18,7 @@ export class AppServer {
   #compaction
   onNotification
   onUsage
+  onGeneratedImage
   #failure
   #closing
   #ended = Promise.withResolvers()
@@ -115,7 +116,15 @@ export class AppServer {
     if (!active.records.has(id) && active.records.size >= 8) throw Error('Too many simultaneous turns')
     const record = active.records.get(id) ?? {}
     active.records.set(id,record)
-    if (method === 'item/completed') record.text = finalText(params.item) ?? record.text
+    if (method === 'item/completed') {
+      record.text = finalText(params.item) ?? record.text
+      const {type,status,failure,savedPath} = params.item ?? {}
+      if (this.onGeneratedImage && !record.status && type === 'imageGeneration' && status === 'completed' &&
+          failure == null && typeof savedPath === 'string') {
+        if (active.id) this.onGeneratedImage(savedPath)
+        else (record.generatedImages ??= []).push(savedPath)
+      }
+    }
     else {
       record.status = params.turn.status
       for (const item of params.turn.items ?? []) record.text = finalText(item) ?? record.text
@@ -183,6 +192,7 @@ export class AppServer {
       const {turn} = await this.rpc('turn/start',params)
       if (typeof turn?.id !== 'string' || !turn.id) throw Error('Codex returned no turn ID')
       active.id = turn.id
+      for (const path of active.records.get(turn.id)?.generatedImages ?? []) this.onGeneratedImage?.(path)
       await onStarted()
       active.ready.resolve(turn.id)
       const early = active.records.get(turn.id)

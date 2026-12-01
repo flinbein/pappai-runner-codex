@@ -10,6 +10,7 @@ import { contextFeatures } from './context.mjs'
 import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
 import { templates, templateForm, generateTemplate } from './templates.mjs'
 import { ModelControls, modelMethods } from './model.mjs'
+import { executorSettings, generatedImagesPath } from './tools.mjs'
 import { upgradeThreadTools } from '../scripts/upgrade-thread-tools.mjs'
 import { stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -40,11 +41,13 @@ const host = new RunnerHost(config,async (config,job) => {
   const {openExecEnvironment}=await import(process.env.PAPPAI_EXEC_ENVIRONMENT_MODULE)
   const spec=await prepareWorker({...config,codexExecutablePath,appTools:true},job)
   try {
+    const handler=executorSettings(job)
+    const imagegen=handler?.imagegen === true
     if (spec.stateFile && await stat(spec.stateFile).catch(e=>{if(e.code!=='ENOENT')throw e}))
-      await upgradeThreadTools(dirname(spec.stateFile))
-    const handler=job.method ? job.settings.methods?.[job.method] : job.settings.events
-    const imageMount={source:join(spec.cwd,'generated_images'),target:'/state/codex/generated_images',readonly:true}
-    spec.environment=await openExecEnvironment({...job,runtimeMounts:[...(job.runtimeMounts ?? []),imageMount]},
+      await upgradeThreadTools(dirname(spec.stateFile),imagegen)
+    const runtimeMounts=[...(job.runtimeMounts ?? [])]
+    if (imagegen) runtimeMounts.push({source:join(spec.cwd,'generated_images'),target:generatedImagesPath,readonly:true})
+    spec.environment=await openExecEnvironment({...job,runtimeMounts},
       codexExecutablePath,handler?.cwd ?? job.settings.cwd)
     return spec
   } catch (error) {await spec.cleanup(); throw error}

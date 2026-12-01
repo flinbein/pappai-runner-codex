@@ -6,16 +6,16 @@ import { dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { dynamicTools } from '../src/tools.mjs'
+import { dynamicTools, executorTools, saveGeneratedImageTool } from '../src/tools.mjs'
 
 const retired=['pappai_shell',...['open','read','write','close_input','resize','cancel'].map(name=>'pappai_stream_'+name)]
-const workspaceNames = new Set(['pappai_dir',...retired,...dynamicTools.map(tool => tool.name)])
+const workspaceNames = new Set(['pappai_dir',...retired,...dynamicTools.map(tool => tool.name),saveGeneratedImageTool.name])
 
-function updatedCatalog(tools) {
+function updatedCatalog(tools,desired) {
   const base = tools?.find(tool => !tool.namespace && ['pappai_dir','pappai_discover'].includes(tool.name))
   if (!base) return
   const keep = tools.filter(tool => tool.namespace || !workspaceNames.has(tool.name))
-  const updated = dynamicTools.map(({name,description,inputSchema}) => {
+  const updated = desired.map(({name,description,inputSchema}) => {
     const original = tools.find(tool => !tool.namespace && tool.name === name) ?? base
     return {...original,name,description,...(Object.hasOwn(original,'input_schema') ? {input_schema:inputSchema} : {inputSchema})}
   })
@@ -23,7 +23,7 @@ function updatedCatalog(tools) {
   return JSON.stringify(result) === JSON.stringify(tools) ? undefined : result
 }
 
-async function upgradeRollout(file) {
+async function upgradeRollout(file,desired) {
   // Preserve the conversation byte for byte after the session metadata line.
   let header = Buffer.alloc(0)
   const chunk = Buffer.alloc(16384)
@@ -39,7 +39,7 @@ async function upgradeRollout(file) {
   const record = JSON.parse(header.subarray(0,end))
   const tools = record.payload?.dynamic_tools
   if (record.type !== 'session_meta') throw Error('Expected session metadata')
-  const catalog = updatedCatalog(tools)
+  const catalog = updatedCatalog(tools,desired)
   if (!catalog) return 0
   record.payload.dynamic_tools = catalog
   const temporary = join(dirname(file),'.upgrade-' + randomUUID())
@@ -52,12 +52,14 @@ async function upgradeRollout(file) {
   return 1
 }
 
-export async function upgradeThreadTools(state) {
+export async function upgradeThreadTools(state,imagegen=false) {
+  const desired = executorTools(imagegen)
+  const removed = imagegen ? retired : [...retired,saveGeneratedImageTool.name]
   const sessions = join(state,'sessions')
   let updated = 0
   for (const item of await readdir(sessions,{recursive:true,withFileTypes:true})) {
     if (item.isFile() && /^rollout-.*\.jsonl$/.test(item.name))
-      updated += await upgradeRollout(join(item.parentPath,item.name))
+      updated += await upgradeRollout(join(item.parentPath,item.name),desired)
   }
   const file = join(state,'sqlite','state_5.sqlite')
   if (!(await lstat(file)).isFile()) throw Error('Expected an existing Codex state database')
@@ -69,12 +71,12 @@ export async function upgradeThreadTools(state) {
     const update = db.prepare('UPDATE thread_dynamic_tools SET name=?,description=?,input_schema=? WHERE thread_id=? AND position=?')
     for (const row of existing) {
       db.prepare('DELETE FROM thread_dynamic_tools WHERE thread_id=? AND namespace IS NULL AND name IN ('+
-        retired.map(()=>'?').join(',')+')').run(row.thread_id,...retired)
+        removed.map(()=>'?').join(',')+')').run(row.thread_id,...removed)
       const rows = rowsFor.all(row.thread_id)
       let position = rows.at(-1).position
       const columns = Object.keys(row)
       const insert = db.prepare('INSERT INTO thread_dynamic_tools (' + columns.join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')')
-      for (const tool of dynamicTools) {
+      for (const tool of desired) {
         const old = rows.find(entry => !entry.namespace && (entry.name === tool.name ||
           (entry.name === 'pappai_dir' && tool.name === 'pappai_discover')))
         const schema = JSON.stringify(tool.inputSchema)

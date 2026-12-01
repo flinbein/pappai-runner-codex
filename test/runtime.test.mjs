@@ -130,6 +130,55 @@ test('pappai tool calls use the assigned worker identity and expose the controll
   assert.equal((await wait('reply','tools')).result,'"permitted"')
 })
 
+test('imagegen exposes the save tool only for the selected executor',async t => {
+  const h=await harness(t), {host,wait}=h.start()
+  for (const [id,fields,enabled] of [
+    ['persistent',{mode:'persistent',settings:{imagegen:true}},true],
+    ['method',{settings:{methods:{'agent.execute':{imagegen:true},other:{imagegen:false}}}},true],
+    ['event',{method:undefined,event:'test',settings:{events:{imagegen:true}}},true],
+    ['sibling',{settings:{methods:{'agent.execute':{},other:{imagegen:true}},events:{imagegen:true}}},false],
+    ['default',{},false],
+  ]) {
+    host.receive({type:'dispatch',job:makeJob(id,{holdFirst:true,...fields})})
+    await wait('started',id)
+    const launch=(await h.log()).filter(entry=>entry.method==='thread/start').at(-1).params
+    assert.equal(launch.dynamicTools.some(tool=>tool.name==='save_generated_image'),enabled,id)
+    assert.equal(launch.developerInstructions?.includes('one JavaScript block') ?? false,enabled,id)
+    host.receive({type:'stop',id})
+    await wait('exit',id)
+  }
+})
+
+test('save_generated_image accepts only a successful native generation from its executor',async t => {
+  const h=await harness(t), {host,wait,messages}=h.start()
+  const savedPath='/state/codex/generated_images/thread/image.png'
+  const destination='/workspace/image.png'
+  const params={savedPath,destination}
+  const tool='save_generated_image'
+  for (const [id,generated,enabled,requestParams=params] of [
+    ['unregistered',undefined,true],
+    ['foreign-thread',{savedPath,foreignThread:true},true],
+    ['foreign-turn',{savedPath,foreignTurn:true},true],
+    ['failed-image',{savedPath,failure:{message:'failure'}},true],
+    ['model-source',{savedPath},true,{...params,sourceDirectory:'/override'}],
+    ['disabled',{savedPath},false],
+  ]) {
+    host.receive({type:'dispatch',job:makeJob(id,{settings:{methods:{'agent.execute':{imagegen:enabled}}},
+      data:{tool,params:requestParams,generated}})})
+    assert.equal((await wait('reply',id)).result,'tool rejected',id)
+    await wait('exit',id)
+    assert.equal(messages.some(message=>message.type==='request' && message.payload.workerId===id),false,id)
+  }
+  host.receive({type:'dispatch',job:makeJob('owned',{settings:{methods:{'agent.execute':{imagegen:true}}},
+    data:{tool,params,generated:{savedPath}}})})
+  const request=await wait('request','owned',payload=>payload.workerId==='owned')
+  assert.equal(request.method,'files.saveGeneratedImage')
+  assert.deepEqual(request.params,{...params,sourceDirectory:join(dirname(h.stateFile),'generated_images')})
+  host.receive({type:'response',id:'owned',requestId:request.id,
+    response:{result:{path:destination,ignored:'PRIVATE_IMAGE_BASE64'}}})
+  assert.deepEqual(JSON.parse((await wait('reply','owned')).result),{path:destination})
+})
+
 test('external ChatGPT tokens are installed and refreshed through the assigned profile',async t => {
   let refreshed
   const h=await harness(t,async (dir,stateFile) => ({
@@ -467,6 +516,13 @@ for (const automatic of [false,true]) test(automatic ? 'a session at its byte li
     return (await wait('reply',id)).result
   }
   const clear='agent.session.clear',get='agent.session.get'
+  const started=await wait('request','session',payload=>payload.params?.event==='agent.session.updated')
+  const snapshot={sessionId:started.params.data.current.sessionId,startedAt:'2023-11-14T22:13:20.000Z',sizeBytes:null}
+  assert.ok(snapshot.sessionId)
+  assert.deepEqual(started.params.data,{previous:null,current:snapshot})
+  assert.deepEqual(await query('active-session',get),snapshot)
+  assert.equal((await h.log()).some(e=>e.method==='thread/delete'),false)
+  assert.equal(messages.some(m=>m.type==='written' && m.payload.id==='session'),false)
   if (!automatic) {
     assert.deepEqual(await query('request',clear),{accepted:true})
     assert.deepEqual(await query('duplicate',clear),{accepted:true})

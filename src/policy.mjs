@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { AppServer } from './client.mjs';
 import { resolveHttpMcp } from './http-mcp.mjs';
 import { sessionAuth } from './session-auth.mjs';
+import { executorSettings, generatedImagesPath } from './tools.mjs';
 
 const cliPath = '/opt/codex/bin/codex';
 const home = '/state/codex';
@@ -35,7 +36,7 @@ export async function privateDir(path) {
   return path;
 }
 
-function configToml(modelBaseUrl, codeMode, appTools) {
+function configToml(modelBaseUrl, codeMode, appTools, imagegen) {
   const lines = [
     'approval_policy="never"', 'default_permissions="pappai"', 'web_search="disabled"',
     'cli_auth_credentials_store="file"', 'mcp_oauth_credentials_store="file"',
@@ -60,7 +61,7 @@ function configToml(modelBaseUrl, codeMode, appTools) {
       'plugins','remote_plugin','shell_snapshot','skill_search',
       'workspace_dependencies'].map(key => `${key}=false`),
     ...['shell_tool','unified_exec','view_image'].map(key=>key+'='+Boolean(appTools)),
-    'image_generation='+Boolean(appTools && codeMode),
+    'image_generation='+Boolean(appTools && codeMode && imagegen),
     'skip_host_skill_discovery=true', '[agents]', 'enabled=false', '[analytics]', 'enabled=false',
     '[feedback]', 'enabled=false', '',
   ].join('\n');
@@ -83,14 +84,14 @@ export async function trustedDistribution(path) {
   return {binary,bwrap,codeModeHost};
 }
 
-async function namespace(config, state, profileOwner, mcp) {
+async function namespace(config, state, profileOwner, mcp, imagegen) {
   const {binary,bwrap,codeModeHost:helper} = await trustedDistribution(config.codexExecutablePath);
   const codeModeHost = profileOwner ? null : helper;
   if (typeof config.stateDir !== 'string' || !config.stateDir.startsWith('/run/pappai/private/')) {
     throw new Error('Runner state must be below /run/pappai/private');
   }
   const root = await privateDir(config.stateDir);
-  const toml = configToml(config.modelBaseUrl, codeModeHost !== null, config.appTools);
+  const toml = configToml(config.modelBaseUrl, codeModeHost !== null, config.appTools, imagegen);
   const run = await mkdtemp(join(root, 'run-'));
   const cleanup = () => rm(run, { recursive: true, force: true });
   try {
@@ -107,9 +108,9 @@ async function namespace(config, state, profileOwner, mcp) {
       '--dir', work, '--tmpfs', '/state', '--dir', home, '--dir', '/state/home', '--ro-bind', binary, cliPath,
       '--ro-bind', bwrap, '/opt/codex/bin/bwrap'];
     if (codeModeHost) args.push('--ro-bind', codeModeHost, '/opt/codex/bin/codex-code-mode-host');
-    if (config.appTools && codeModeHost) {
+    if (config.appTools && codeModeHost && imagegen) {
       const images = await privateDir(join(run, 'generated_images'));
-      args.push('--bind', images, home + '/generated_images');
+      args.push('--bind', images, generatedImagesPath);
     }
     if (profileOwner) args.push('--bind', dirname(profileOwner.authPath), home);
     args.push('--ro-bind', configFile, home + '/config.toml', '--ro-bind', requirements, '/etc/codex/requirements.toml');
@@ -187,5 +188,6 @@ export async function prepareWorker(config, job) {
   const auth = await sessionAuth(config, job.profileId, rotateProfile);
   const key = createHash('sha256').update(job.appId).digest('hex');
   const state = job.mode === 'persistent' ? join(config.stateDir, key) : null;
-  return {...await namespace(config, state, null, await resolveHttpMcp(config,job)), sessionAuth:auth};
+  return {...await namespace(config, state, null, await resolveHttpMcp(config,job),
+    executorSettings(job)?.imagegen === true), sessionAuth:auth};
 }

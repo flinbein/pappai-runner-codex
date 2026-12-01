@@ -23,11 +23,54 @@ test('one-shot tasks validate duplicate names and optional JSON schemas, keep in
   assert.throws(()=>generateTemplate(t,{...form.formData,methods:[{...row,outputSchema:{type:'bad'}}]}, {},models),/\/methods\/0\/outputSchema/)
   const formData={...form.formData,methods:[{...row,inputSchema:{},outputSchema:false}],events:{model:'unknown'}}
   const result=generateTemplate(t,formData,{},models)
-  assert.deepEqual(result.run.agentTasks.settings,{methods:{run:{cwd:'/tmp',inputSchema:{},outputSchema:false}}})
+  assert.deepEqual(result.run.agentTasks.settings,{methods:{run:{cwd:'/tmp',imagegen:true,inputSchema:{},outputSchema:false}}})
   assert.deepEqual(templateForm(t,{manifest:result},models).formData.methods,formData.methods)
   assert.deepEqual(generateTemplate(t,{methods:[],events:{cwd:'/tmp'},handleIncomingEvents:true},{},models).run.agentTasks.settings,{events:{cwd:'/tmp'}})
   assert.throws(()=>generateTemplate(t,{methods:[],handleIncomingEvents:false}, {},models))
 });
+
+test('persistent image generation defaults on and round trips explicit enablement',()=>{
+  const template='persistentAgent'
+  const fresh=templateForm(template)
+  assert.equal(fresh.elements.find(field=>field.key==='imagegen')?.type,'checkbox')
+  assert.equal(fresh.formData.imagegen,true)
+  const formData={...fresh.formData,cwd:'/workspace'}
+  const enabled=generateTemplate(template,formData)
+  assert.equal(enabled.run.persistentAgent.settings.imagegen,true)
+  assert.equal(templateForm(template,{manifest:enabled}).formData.imagegen,true)
+  const disabled=generateTemplate(template,{...formData,imagegen:false},{manifest:enabled})
+  assert.deepEqual(disabled.run.persistentAgent.settings,{cwd:'/workspace'})
+  assert.equal(templateForm(template,{manifest:disabled}).formData.imagegen,false)
+  assert.throws(()=>generateTemplate(template,{...formData,imagegen:'true'}),/imagegen/)
+})
+
+test('one-shot image generation is independently configurable for methods and events',()=>{
+  const template='agentTasks'
+  const fresh=templateForm(template)
+  const methods=fresh.elements.find(field=>field.key==='methods')
+  assert.equal(methods.item.elements.find(field=>field.key==='imagegen')?.type,'checkbox')
+  assert.equal(methods.newItem.imagegen,true)
+  assert.equal(fresh.formData.methods[0].imagegen,true)
+  const events=fresh.elements.find(field=>field.key==='events')
+  assert.equal(events.elements.find(field=>field.key==='imagegen')?.type,'checkbox')
+  assert.equal(fresh.formData.events.imagegen,true)
+  const enabled=generateTemplate(template,{
+    methods:[{...fresh.formData.methods[0],cwd:'/workspace'},
+      {...methods.newItem,name:'plain',cwd:'/workspace',imagegen:false}],
+    handleIncomingEvents:true,events:{...fresh.formData.events,cwd:'/workspace'},
+  })
+  assert.deepEqual(enabled.run.agentTasks.settings,{
+    methods:{run:{cwd:'/workspace',imagegen:true},plain:{cwd:'/workspace'}},
+    events:{cwd:'/workspace',imagegen:true},
+  })
+  const context={manifest:enabled}
+  const {formData}=templateForm(template,context)
+  assert.deepEqual(formData.methods.map(method=>method.imagegen),[true,false])
+  assert.equal(formData.events.imagegen,true)
+  const disabled=generateTemplate(template,{...formData,events:{...formData.events,imagegen:false}},context)
+  assert.deepEqual(disabled.run.agentTasks.settings.events,{cwd:'/workspace'})
+  assert.equal(templateForm(template,{manifest:disabled}).formData.events.imagegen,false)
+})
 
 test('file forms resolve each working directory before generating inline settings',()=>{
   const context={file:'/workspace/app/app.json',manifest:{run:{tasks:{executors:{mode:'oneShot'},

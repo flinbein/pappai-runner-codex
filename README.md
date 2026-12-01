@@ -99,6 +99,8 @@ Workers support Code Mode. For example, `functions.exec` can run `text(await too
 
 Native shell, patches, image viewing and project instructions use an exec-server in the APP sandbox and its configured working directory. Model transport and saved sessions belong to a separate control process. Custom endpoints support Responses WebSocket transport independently of APP network permissions.
 
+Enable image generation with `"imagegen":true` in persistent `settings`, or in an individual one-shot method under `settings.methods` or event handler under `settings.events`. Omit the field to disable it. The **Generate images** checkbox starts checked in new configurations and new method rows. Existing handlers reflect their saved setting.
+
 Image generation saves its output in a directory private to the executor. Shell commands can read the generated file at its original path until the executor stops. A persistent agent can copy it to an allowed workspace directory and show it in pappai chat with `![Description](/workspace/path.png)`. The viewer needs read access to that file.
 
 ## HTTP MCP

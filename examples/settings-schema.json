@@ -21,6 +21,7 @@
       ]
     },
     "developerInstructions": { "type": "string" },
+    "imagegen": { "const": true },
     "mcp": {
       "type": "object",
       "additionalProperties": false,

@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { AppServer } from '../src/client.mjs';
 import { prepareWorker, rotateProfile } from '../src/policy.mjs';
@@ -13,6 +15,35 @@ import { dynamicTools } from '../src/tools.mjs';
 
 test('launch requires a Linux namespace and an explicit profile', async () => {
   await assert.rejects(prepareWorker({}, {}), /Linux bubblewrap|Invalid Codex worker assignment/);
+});
+
+test('persisted tool catalogs follow imagegen changes across resumes', async t => {
+  const state = await mkdtemp(join(tmpdir(),'codex-tool-catalog-'));
+  t.after(() => rm(state,{recursive:true,force:true}));
+  await mkdir(join(state,'sessions'));
+  await mkdir(join(state,'sqlite'));
+  const rollout = join(state,'sessions','rollout-test.jsonl');
+  const entries = dynamicTools.map(({name,description,inputSchema}) =>
+    ({name,description,input_schema:inputSchema,defer_loading:false}));
+  await writeFile(rollout,JSON.stringify({type:'session_meta',payload:{dynamic_tools:entries}})+'\n{"conversation":true}\n');
+  const database = join(state,'sqlite','state_5.sqlite');
+  const seed = new DatabaseSync(database);
+  try {
+    seed.exec('CREATE TABLE thread_dynamic_tools (thread_id TEXT, position INTEGER, name TEXT, description TEXT, input_schema TEXT, namespace TEXT, PRIMARY KEY(thread_id,position))');
+    const insert=seed.prepare('INSERT INTO thread_dynamic_tools VALUES (?,?,?,?,?,NULL)');
+    entries.forEach((entry,position)=>insert.run('thread',position,entry.name,entry.description,JSON.stringify(entry.input_schema)));
+  } finally { seed.close(); }
+  for (const [imagegen,updated] of [[true,1],[true,0],[false,1],[false,0]]) {
+    assert.equal(await upgradeThreadTools(state,imagegen),updated);
+    const [header,conversation] = (await readFile(rollout,'utf8')).split('\n');
+    assert.equal(conversation,'{"conversation":true}');
+    const names = JSON.parse(header).payload.dynamic_tools.map(tool=>tool.name);
+    assert.deepEqual(names,[...entries.map(entry=>entry.name),...(imagegen ? ['save_generated_image'] : [])]);
+    const db = new DatabaseSync(database);
+    try {
+      assert.deepEqual(db.prepare('SELECT name FROM thread_dynamic_tools ORDER BY position').all().map(row=>row.name),names);
+    } finally { db.close(); }
+  }
 });
 
 test('isolated CLI runs Code Mode with APP tools and resumes its thread', {

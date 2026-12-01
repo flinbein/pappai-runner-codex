@@ -21,7 +21,11 @@ const measurement = bound => ({
 })
 const warningExample = {node:'.',events:{'agent.session.updated':{
   type:'object',required:['previous','current'],properties:{
-    previous:{anyOf:[{type:'null'},measurement({exclusiveMaximum:10485760})]},
+    previous:{anyOf:[
+      {type:'null'},
+      {type:'object',required:['sizeBytes'],properties:{sizeBytes:{type:'null'}}},
+      measurement({exclusiveMaximum:10485760}),
+    ]},
     current:measurement({minimum:10485760}),
   },
 }}}
@@ -29,7 +33,7 @@ const warningExample = {node:'.',events:{'agent.session.updated':{
 export const sessionFeatures = {
   'agent.session':{type:'document',version:'1',description:'Inspect or reset the persistent conversation.'},
   'agent.session.get':method('Read the saved conversation metadata.',session,
-    'Returns null before the first saved turn. Size is the logical byte length of the current rollout file. It is measured after turns and compaction. An unknown size is null. A reset error means pending work is paused until a reset succeeds.'),
+    'Returns null until the first turn starts and the session is saved. The initial size is unknown. Size is the logical byte length of the current rollout file, measured after turns and compaction. An unknown size is null. A reset error means pending work is paused until a reset succeeds.'),
   'agent.session.clear':method('Request a reset of the persistent conversation.',accepted,
     'Acknowledge immediately and reset after the active turn and before the next queued turn. Repeated requests merge. The pending queue survives. If deletion fails, call this method again to retry.'),
   'agent.session.updated':event('The saved conversation metadata changed.',object({previous:session,current:session}),[
@@ -40,12 +44,16 @@ export const sessionFeatures = {
   'agent.session.cleared':event('The previous saved conversation was deleted.',object({sessionId:{type:'string'}})),
 }
 
+export function sessionStartedAt(createdAt) {
+  const time = new Date(createdAt * 1000)
+  return Number.isSafeInteger(createdAt) && Number.isFinite(time.valueOf()) ? time.toISOString() : null
+}
+
 // Only map rollout paths reported by the isolated app-server for the current thread.
 export async function sessionMeasurement(client, stateFile, sessionId) {
   const {thread} = await client.rpc('thread/read',{threadId:sessionId,includeTurns:false})
   if (thread?.id !== sessionId) throw Error('Invalid Codex session identity')
-  const time = new Date(thread.createdAt * 1000)
-  const startedAt = Number.isSafeInteger(thread.createdAt) && Number.isFinite(time.valueOf()) ? time.toISOString() : null
+  const startedAt = sessionStartedAt(thread.createdAt)
   let sizeBytes = null
   const prefix = '/state/codex/sessions/'
   if (typeof thread.path === 'string' && thread.path.startsWith(prefix) && posix.normalize(thread.path) === thread.path) {
