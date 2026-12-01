@@ -24,7 +24,7 @@ function protectedBinary(path, mounts) {
   return enclosing.length > 0 && enclosing.filter(({target}) => target.length === depth).every(mount => mount.readonly);
 }
 
-async function privateDir(path) {
+export async function privateDir(path) {
   if (typeof path !== 'string' || !isAbsolute(path) || normalize(path) !== path) {
     throw new Error('Expected an absolute canonical runner state directory');
   }

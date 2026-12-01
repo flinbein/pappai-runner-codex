@@ -118,8 +118,9 @@ class Worker {
   #started = false
   #outgoing = new Map()
 
-  constructor(job,emit,usage) {
+  constructor(job,emit,usage,models) {
     this.usage=usage
+    this.models=models
     this.job = job
     this.emit = (type,fields={}) => emit(type,{appId:job.appId,id:job.id,...fields})
     this.persistent = job.mode === 'persistent'
@@ -322,6 +323,7 @@ class Worker {
         return
       }
       spec = await prepare(config,this.job)
+      if (this.persistent) await this.models?.prepare()
       if (this.#stopping) return
       const client = this.#client = new AppServer(spec,error => this.stop(error.message),params => this.#tool(params),
         bytes => this.emit('stderr',{data:bytes.toString('base64')}))
@@ -335,6 +337,8 @@ class Worker {
         ? settings.methods?.[this.job.method] : settings.events
       const model = handler?.model ?? settings.model
       const effort = handler?.effort ?? settings.effort
+      const executionModel = () => this.persistent && this.models
+        ? this.models.snapshot(this.job.appId,settings) : {model,effort}
       let instructions = handler?.instructions ?? settings.instructions ?? settings.developerInstructions
       const appCwd = handler?.cwd ?? settings.cwd
       if (typeof appCwd === 'string') instructions = [appShellInstructions(appCwd),instructions].filter(Boolean).join('\n\n')
@@ -345,7 +349,6 @@ class Worker {
         instructions = [instructions,schemaInstructions(handler.outputSchema)].filter(Boolean).join('\n')
       }
       const params = {
-        ...(model && {model}),
         ...(instructions !== undefined && {developerInstructions:instructions}),
         ...spec.threadParams,
       }
@@ -355,10 +358,13 @@ class Worker {
         catch { this.emit('stderr',{data:Buffer.from('Unable to record Codex token usage\n').toString('base64')}) }
       }
       const startThread = async stored => {
+        const {model,effort}=executionModel()
+        const launch={...params,...(model && {model}),
+          ...(this.persistent && effort && {config:{...params.config,model_reasoning_effort:effort}})}
         usageSeedThread = stored
         const response = stored
-          ? await client.rpc('thread/resume',{...params,threadId:stored,excludeTurns:true})
-          : await client.rpc('thread/start',{...params,ephemeral:!this.persistent,dynamicTools})
+          ? await client.rpc('thread/resume',{...launch,threadId:stored,excludeTurns:true})
+          : await client.rpc('thread/start',{...launch,ephemeral:!this.persistent,dynamicTools})
         const threadId = response.thread?.id
         if (!threadId || typeof threadId !== 'string' || (stored && threadId !== stored))
           throw Error('Invalid Codex thread identity')
@@ -433,7 +439,9 @@ class Worker {
           } else if (item.method === 'agent.interrupt') {
             throw Error('No active Codex turn')
           } else if (this.#cancelled !== item.id) {
+            const {model,effort}=executionModel()
             const {params:request,validate} = turnRequest(this.#threadId,item,settings,effort,this.persistent)
+            if (this.persistent && model) request.model=model
             if (spec.environment) {
               request.environments=[{environmentId:'app',cwd:appCwd}]
               request.sandboxPolicy={type:'externalSandbox',networkAccess:this.job.sandbox.network?'enabled':'restricted'}
@@ -509,8 +517,9 @@ export class RunnerHost {
   #workers = new Map()
   #closing = false
 
-  constructor(config,prepare,emit,usage) {
+  constructor(config,prepare,emit,usage,models) {
     this.usage=usage
+    this.models=models
     this.config = config
     this.prepare = prepare
     this.emit = emit
@@ -524,7 +533,7 @@ export class RunnerHost {
         this.emit('exit',{appId:job.appId,id:job.id,startFailed:true,issue:'Codex worker already active or closing'})
         return
       }
-      const worker = new Worker(job,this.emit,this.usage)
+      const worker = new Worker(job,this.emit,this.usage,this.models)
       this.#workers.set(job.id,worker)
       worker.done = worker.run(this.config,this.prepare).finally(() => this.#workers.delete(job.id))
       return

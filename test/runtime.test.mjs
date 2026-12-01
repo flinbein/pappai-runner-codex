@@ -12,7 +12,7 @@ const profileId = '48b1e80b-4187-43f1-8c86-ab6fe46bed82'
 const makeJob = (id,fields={}) => ({id,appId:'app',profileId,from:'caller',method:'agent.execute',
   data:'hello',settings:{},mode:'oneShot',...fields})
 
-async function harness(t,prepareSpec) {
+async function harness(t,prepareSpec,makeModelControls) {
   const { RunnerHost } = await import('../src/host.mjs')
   const dir = await mkdtemp(join(tmpdir(),'codex-runner-'))
   const stateFile = join(dir,'thread.json'), log = join(dir,'log.jsonl')
@@ -23,19 +23,20 @@ async function harness(t,prepareSpec) {
   const hosts = []
   const start = () => {
     const messages = [], events = new EventEmitter()
-    const host = new RunnerHost({},prepare,(type,payload) => {messages.push({type,payload}); events.emit('update')})
+    const models=makeModelControls?.(dir,data=>messages.push({type:'appEvent',payload:data}))
+    const host = new RunnerHost({},prepare,(type,payload) => {messages.push({type,payload}); events.emit('update')},undefined,models)
     hosts.push(host)
-    const wait = async (type,id) => {
+    const wait = async (type,id,matches=payload=>payload.id===id) => {
       const signal = AbortSignal.timeout(prepareSpec ? 30_000 : 5000)
       for (;;) {
-        const found = messages.find(message => message.type === type && message.payload.id === id)
+        const found = messages.find(message => message.type === type && matches(message.payload))
         if (found) return found.payload
         const exit = messages.find(message => message.type === 'exit' && message.payload.id === id)
         if (exit) throw Error('Worker exited while waiting for ' + type + ': ' + JSON.stringify(exit.payload))
         await once(events,'update',{signal})
       }
     }
-    return {host,wait,messages}
+    return {host,wait,messages,models}
   }
   t.after(async () => {
     await Promise.all(hosts.map(host => host.close()))
@@ -194,6 +195,69 @@ test('direct interrupt acknowledges the actual running turn without scheduling a
   host.receive({type:'notify',id:'busy',notification:{interrupt:'idle'}})
   assert.match((await wait('reply','idle')).error.message,/No active Codex turn/)
   assert.equal((await h.log()).filter(entry => entry.method === 'turn/start').length,1)
+})
+
+test('model edits affect only future turns and survive session clear and runner restart',async t => {
+  const { ModelControls } = await import('../src/model.mjs')
+  const catalog=[
+    {model:'first-model',displayName:'First',supportedReasoningEfforts:[{reasoningEffort:'high'}],defaultReasoningEffort:'high'},
+    {model:'second-model',displayName:'Second',supportedReasoningEfforts:[{reasoningEffort:'low'}],defaultReasoningEffort:'low'},
+  ]
+  const h=await harness(t,undefined,(dir,emit)=>new ModelControls(()=>dir,async()=>catalog,emit))
+  const initial={model:'first-model',effort:'high'}
+  const updated={model:'second-model',effort:'low'}
+  const first=h.start()
+  const chat=(id,input)=>({id,method:undefined,event:'$.session.message',from:'app',data:{sender:'caller',input}})
+  const job=makeJob('model-start',{...chat('model-start','hold'),mode:'persistent',settings:initial})
+  first.host.receive({type:'dispatch',job})
+  await first.wait('started',job.id)
+  await first.wait('request',job.id,payload=>payload.params?.event==='agent.historyChanged')
+  const notify=notification=>first.host.receive({type:'notify',id:job.id,notification})
+  notify({steer:chat('before-edit','first steer'),expectedWorkId:job.id})
+  assert.equal((await first.wait('steered','before-edit')).result,true)
+  const call=(method,data)=>first.models.call('app','agent.model.'+method,data,initial)
+  assert.deepEqual(await call('get',{}),initial)
+  assert.deepEqual(await call('list',{}),{models:[
+    {id:'first-model',name:'First',efforts:['high'],defaultEffort:'high'},
+    {id:'second-model',name:'Second',efforts:['low'],defaultEffort:'low'},
+  ]})
+  await assert.rejects(call('set',{}),/Invalid model method arguments/)
+  await assert.rejects(call('set',{model:updated.model}),/send both/i)
+  assert.deepEqual(await call('get',{}),initial)
+  assert.deepEqual(await call('set',updated),updated)
+  assert.deepEqual(await call('set',updated),updated)
+  assert.deepEqual(first.messages.filter(m=>m.type==='appEvent').map(m=>m.payload),[
+    {appId:'app',event:'agent.model.updated',data:{previous:initial,current:updated,changed:['model','effort']}},
+  ])
+  notify({steer:chat('after-edit','second steer'),expectedWorkId:job.id})
+  assert.equal((await first.wait('steered','after-edit')).result,true)
+  notify({interrupt:'model-interrupt'})
+  await first.wait('written',job.id)
+  first.host.receive({type:'deliver',id:job.id,item:chat('model-next','second turn')})
+  await first.wait('written','model-next')
+  notify({chat:{id:'model-clear',method:'agent.session.clear',data:{}}})
+  assert.deepEqual((await first.wait('reply','model-clear')).result,{accepted:true})
+  first.host.receive({type:'deliver',id:job.id,item:chat('model-cleared','after reset')})
+  await first.wait('written','model-cleared')
+  await first.host.close()
+  const next=h.start()
+  assert.deepEqual(await next.models.call('app','agent.model.get',{},initial),updated)
+  assert.deepEqual(await next.models.call('another-app','agent.model.get',{},{}),{model:null,effort:null})
+  assert.deepEqual(await next.models.call('another-app','agent.model.set',{model:'second-model'}),
+    {model:'second-model',effort:null})
+  assert.deepEqual(next.models.snapshot('another-app',{}),updated)
+  next.host.receive({type:'dispatch',job:{...job,...chat('model-resume','after restart')}})
+  await next.wait('written','model-resume')
+  const log=await h.log()
+  assert.deepEqual(log.filter(e=>e.method==='turn/start').map(({params:{model,effort}})=>({model,effort})),
+    [initial,updated,updated,updated])
+  assert.deepEqual(log.filter(e=>e.method==='thread/start' || e.method==='thread/resume')
+    .map(({params})=>[params.model,params.config.model_reasoning_effort]),
+    [['first-model','high'],['second-model','low'],['second-model','low']])
+  for (const {params} of log.filter(e=>e.method==='turn/steer')) {
+    assert.equal(params.model,undefined)
+    assert.equal(params.effort,undefined)
+  }
 })
 
 test('real Codex sends structured output format and restores a previous turn to the provider',

@@ -1,6 +1,6 @@
 import { UsageStore, usageMethods } from './usage.mjs'
 import { RunnerHost } from './host.mjs'
-import { catalogModels, prepareWorker } from './policy.mjs'
+import { catalogModels, prepareWorker, privateDir } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
 import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
 import { ProfileTerminals } from './profile-terminal.mjs'
@@ -9,6 +9,7 @@ import { CodexInstallation, runnerMethods } from './installation.mjs'
 import { contextFeatures } from './context.mjs'
 import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
 import { templates, templateForm, generateTemplate } from './templates.mjs'
+import { ModelControls, modelMethods } from './model.mjs'
 import { upgradeThreadTools } from '../scripts/upgrade-thread-tools.mjs'
 import { stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -28,6 +29,10 @@ function send(type,payload) {
   if (process.connected) process.send({type,payload},() => {})
 }
 const usage = new UsageStore(config.stateDir)
+const models = new ModelControls(async () => {
+  if (!config.stateDir.startsWith('/run/pappai/private/')) throw Error('Invalid runner model state directory')
+  return privateDir(join(await privateDir(config.stateDir),'models'))
+},modelChoices,event=>send('appEvent',event))
 const terminals = new ProfileTerminals(config,installation)
 const host = new RunnerHost(config,async (config,job) => {
   const codexExecutablePath=await installation.executable()
@@ -43,13 +48,15 @@ const host = new RunnerHost(config,async (config,job) => {
       codexExecutablePath,handler?.cwd ?? job.settings.cwd)
     return spec
   } catch (error) {await spec.cleanup(); throw error}
-},send,usage)
+},send,usage,models)
 let cachedModels
 async function modelChoices() {
-  if (installation.status().status!=='ready') return []
   const path=await installation.executable()
   if (!cachedModels || cachedModels.path!==path || cachedModels.until<Date.now()) {
-    const request=catalogModels({...config,codexExecutablePath:path}).catch(()=>[])
+    const request=catalogModels({...config,codexExecutablePath:path}).catch(()=>{
+      if (cachedModels?.request===request) cachedModels=undefined
+      throw Error('Codex model catalog unavailable')
+    })
     cachedModels={path,until:Date.now()+60_000,request}
   }
   return cachedModels.request
@@ -61,7 +68,7 @@ async function runnerCall({id,method,data}) {
       return send('runnerReply',{id,result})
     }
     if (method==='@template.createForm' || method==='@template.generate') {
-      const models=await modelChoices()
+      const models=installation.status().status==='ready' ? await modelChoices().catch(()=>[]) : []
       const result=method==='@template.createForm' ? templateForm(data.template,data.context,models) :
         generateTemplate(data.template,data.formData,data.context,models)
       return send('runnerReply',{id,result})
@@ -71,8 +78,12 @@ async function runnerCall({id,method,data}) {
       return send('runnerReply',{id,result})
     }
     if (method==='@app.call') {
-      if (!data || typeof data.appId!=='string' || !Object.hasOwn(usageMethods,data.method)) throw Error('Unknown APP method')
-      const result=data.method==='agent.usage.clear' ? usage.clear(data.appId) : usage.get(data.appId)
+      if (!data || typeof data.appId!=='string' || !data.appId) throw Error('Unknown APP method')
+      let result
+      if (Object.hasOwn(modelMethods,data.method)) result=await models.call(data.appId,data.method,data.data,data.settings)
+      else if (Object.hasOwn(usageMethods,data.method))
+        result=data.method==='agent.usage.clear' ? usage.clear(data.appId) : usage.get(data.appId)
+      else throw Error('Unknown APP method')
       return send('runnerReply',{id,result})
     }
     if (!Object.hasOwn(runnerMethods,method)) throw Error('Unknown runner method')
@@ -95,7 +106,7 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,methods:runnerMethods,profileTerminalMethods,
+send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,persistentAppMethods:modelMethods,methods:runnerMethods,profileTerminalMethods,
   templates:templates.map(t=>({...t,readManifest:true}))})
 attachProfileMethods(config)
 void installation.start().catch(()=>{}) // getVersion and waiting workers expose the issue

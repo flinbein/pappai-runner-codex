@@ -1,4 +1,5 @@
 import {sessionFeatures, sessionLimit} from './session.mjs'
+import {modelFeatures} from './model.mjs'
 import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 
 const object = (properties,required=[]) => ({type:'object',properties,required,additionalProperties:false})
@@ -44,6 +45,7 @@ const message = object({id:messageId,role:{enum:['user','assistant','event']},te
   sender:string,truncated:{const:true}},['id','role','text'])
 export const persistentFeatures = {
   ...sessionFeatures,
+  ...modelFeatures,
   'agent.sendMessage':{type:'method',version:'1',description:'Send a message to this agent.',
     schema:{input:object({input:string},['input']),output:object({accepted:{const:true},messageId},['accepted','messageId'])}},
   'agent.getHistory':{type:'method',version:'1',description:'Read a chronological page of chat history.',
