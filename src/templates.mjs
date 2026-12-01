@@ -1,6 +1,7 @@
 import {posix} from 'node:path'
 import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
+import {sessionLimit} from './session.mjs'
 import {contextSubscription, managedThreshold} from './context.mjs'
 import {runConfigurationSchema} from './run-configuration.mjs'
 import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
@@ -89,14 +90,15 @@ function descriptor(template,context,models) {
     elements.push(fields[0],...(isPattern(settings) ? [patternWarning] : []),...fields.slice(1))
     const trackContext = settings.trackContext === true
     const threshold = base.subscriptions?.map(managedThreshold).find(value=>value!==undefined)
-    elements.push(field('checkbox','trackContext','Track context window'),
+    elements.push({...field('integer','maxSessionBytes','Maximum session size (bytes)'),minimum:1,
+      description:'Leave empty to keep the conversation without a size limit.'},field('checkbox','trackContext','Track context window'),
       {type:'block',key:'contextWarning',visibleWhen:{select:'/trackContext',in:[true]},elements:[
         field('checkbox','enabled','Notify the agent when context reaches a threshold'),
         {...field('number','percent','Context threshold (%)',true),visibleWhen:{select:'/enabled',in:[true]}},
       ]})
-    return {elements,formData:{...handler(settings),trackContext,contextWarning:{enabled:trackContext && threshold!==undefined,
+    return {elements,formData:{...handler(settings),...(settings.maxSessionBytes!==undefined && {maxSessionBytes:settings.maxSessionBytes}),trackContext,contextWarning:{enabled:trackContext && threshold!==undefined,
       percent:threshold===undefined ? 50 : threshold*100}},
-      schema:{...handlerSchema,properties:{...properties,trackContext:{type:'boolean'},contextWarning:{
+      schema:{...handlerSchema,properties:{...properties,maxSessionBytes:sessionLimit,trackContext:{type:'boolean'},contextWarning:{
         ...object({enabled:{type:'boolean'},percent:{type:'number',exclusiveMinimum:0,exclusiveMaximum:100}}),
         if:{required:['enabled'],properties:{enabled:{const:true}}},then:{required:['percent'],properties:{percent:{}}},
       }}}}
@@ -132,6 +134,8 @@ export function generateTemplate(template,data,context={},models=[]) {
   if (mode==='persistent') {
     for (const key of Object.keys(empty)) delete settings[key]
     Object.assign(settings,handler(data))
+    if (data.maxSessionBytes===undefined) delete settings.maxSessionBytes
+    else settings.maxSessionBytes=data.maxSessionBytes
     if (data.trackContext) settings.trackContext=true
     else delete settings.trackContext
     const threshold = data.trackContext && data.contextWarning?.enabled ? data.contextWarning.percent/100 : undefined

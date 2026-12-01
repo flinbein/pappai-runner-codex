@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
@@ -385,4 +385,50 @@ test('context compaction queues during a turn, merges requests and records only 
   await resumed.wait('started','resumed')
   assert.deepEqual(await query(resumed,'resumed','retained-time',status),success)
   assert.equal((await query(resumed,'resumed','retained-measurement','agent.context.get')).ratio,0.45)
+})
+
+for (const automatic of [false,true]) test(automatic ? 'a session at its byte limit is removed before the next turn' :
+  'manual session clear waits, pauses the queue on failure and succeeds on retry',async t=>{
+  const h=await harness(t,async(dir,stateFile)=>({
+    executable:process.execPath,args:[fixture,join(dir,'log.jsonl')],cwd:dir,
+    env:{PAPPAI_TEST_SESSION_FILES:'1',...(!automatic && {PAPPAI_TEST_SESSION_DELETE_FAIL:'1'})},
+    stateFile,threadParams:{cwd:dir},async cleanup(){},
+  }))
+  const {host,wait,messages}=h.start()
+  host.receive({type:'dispatch',job:makeJob('session',{mode:'persistent',data:'hold',
+    settings:automatic ? {maxSessionBytes:100} : {}})})
+  await wait('started','session')
+  const query=async (id,method)=>{
+    host.receive({type:'notify',id:'session',notification:{chat:{id,method,data:{}}}})
+    return (await wait('reply',id)).result
+  }
+  const clear='agent.session.clear',get='agent.session.get'
+  if (!automatic) {
+    assert.deepEqual(await query('request',clear),{accepted:true})
+    assert.deepEqual(await query('duplicate',clear),{accepted:true})
+    assert.equal((await h.log()).some(e=>e.method==='thread/delete'),false)
+  }
+  host.receive({type:'notify',id:'session',notification:{interrupt:'finish-session-turn'}})
+  await wait('reply','finish-session-turn')
+  if (!automatic) {
+    for(let i=0;i<100 && !messages.some(m=>m.payload.params?.data?.current?.resetError);i++)
+      await new Promise(resolve=>setTimeout(resolve,10))
+    assert.ok((await query('failed',get)).resetError)
+    assert.equal(messages.some(m=>m.type==='written' && m.payload.id==='session'),false)
+    assert.deepEqual(await query('retry',clear),{accepted:true})
+  }
+  await wait('written','session')
+  const cleared=messages.find(m=>m.payload.params?.event==='agent.session.cleared').payload.params.data
+  assert.ok(cleared.sessionId)
+  await assert.rejects(readFile(join(dirname(h.stateFile),'sessions','rollout-test-'+cleared.sessionId+'.jsonl')),
+    {code:'ENOENT'})
+  assert.equal(await query('empty',get),null)
+  await assert.rejects(readFile(h.stateFile),{code:'ENOENT'})
+  const log=await h.log()
+  assert.equal(log.filter(e=>e.method==='thread/delete').length,automatic ? 1 : 2)
+  assert.equal(log.filter(e=>e.method==='thread/start').length,2)
+  if (automatic) {
+    const sizeUpdate=messages.find(m=>m.payload.params?.data?.current?.sizeBytes===100)
+    assert.deepEqual(sizeUpdate.payload.params.to,['!.',true])
+  }
 })

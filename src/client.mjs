@@ -17,6 +17,7 @@ export class AppServer {
   #turn
   #compaction
   onNotification
+  onUsage
   #failure
   #closing
   #ended = Promise.withResolvers()
@@ -90,12 +91,13 @@ export class AppServer {
       const request = this.#requests.get(message.id)
       if (!request) return
       this.#requests.delete(message.id)
-      if (message.error) request.reject(Object.assign(Error('Codex rejected ' + request.method),{rpcRejected:true}))
+      if (message.error) request.reject(Object.assign(Error('Codex rejected ' + request.method),{rpcRejected:true,nativeCode:message.error.code,nativeMessage:message.error.message}))
       else request.resolve(message.result)
       return
     }
     const active = this.#turn
     const {method,params} = message
+    if (method === 'thread/tokenUsage/updated') this.onUsage?.(params)
     const compact = this.#compaction
     const ownCompaction = compact && params?.threadId === compact.threadId
     const compactionItem = method === 'item/completed' && params?.item?.type === 'contextCompaction'

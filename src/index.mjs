@@ -1,3 +1,4 @@
+import { UsageStore, usageMethods } from './usage.mjs'
 import { RunnerHost } from './host.mjs'
 import { catalogModels, prepareWorker } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
@@ -26,6 +27,7 @@ const installation = new CodexInstallation({
 function send(type,payload) {
   if (process.connected) process.send({type,payload},() => {})
 }
+const usage = new UsageStore(config.stateDir)
 const terminals = new ProfileTerminals(config,installation)
 const host = new RunnerHost(config,async (config,job) => {
   const codexExecutablePath=await installation.executable()
@@ -41,7 +43,7 @@ const host = new RunnerHost(config,async (config,job) => {
       codexExecutablePath,handler?.cwd ?? job.settings.cwd)
     return spec
   } catch (error) {await spec.cleanup(); throw error}
-},send)
+},send,usage)
 let cachedModels
 async function modelChoices() {
   if (installation.status().status!=='ready') return []
@@ -68,6 +70,11 @@ async function runnerCall({id,method,data}) {
       const result=await prepareProfileCli(data,installation,config.runnerName)
       return send('runnerReply',{id,result})
     }
+    if (method==='@app.call') {
+      if (!data || typeof data.appId!=='string' || !Object.hasOwn(usageMethods,data.method)) throw Error('Unknown APP method')
+      const result=data.method==='agent.usage.clear' ? usage.clear(data.appId) : usage.get(data.appId)
+      return send('runnerReply',{id,result})
+    }
     if (!Object.hasOwn(runnerMethods,method)) throw Error('Unknown runner method')
     if (!data || typeof data!=='object' || Array.isArray(data) ||
         Object.keys(data).some(key=>method!=='installCodex' || key!=='version')) throw Error('Invalid runner method arguments')
@@ -77,6 +84,7 @@ async function runnerCall({id,method,data}) {
 }
 async function close() {
   await Promise.all([installation.close(),host.close(),terminals.close()])
+  usage.close()
   if (process.connected) process.disconnect()
 }
 process.on('message', message => {
@@ -87,7 +95,7 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},methods:runnerMethods,profileTerminalMethods,
+send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,methods:runnerMethods,profileTerminalMethods,
   templates:templates.map(t=>({...t,readManifest:true}))})
 attachProfileMethods(config)
 void installation.start().catch(()=>{}) // getVersion and waiting workers expose the issue

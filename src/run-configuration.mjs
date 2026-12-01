@@ -1,3 +1,4 @@
+import {sessionFeatures, sessionLimit} from './session.mjs'
 import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 
 const object = (properties,required=[]) => ({type:'object',properties,required,additionalProperties:false})
@@ -25,7 +26,7 @@ const method = object({
   inputSchema:schema,outputSchema:schema,
 })
 const methods = {type:'object',minProperties:1,maxProperties:512,propertyNames:{
-  pattern:'^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$',not:{enum:['agent.getHistory','agent.interrupt','agent.sendMessage']},
+  pattern:'^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$',not:{enum:['agent.getHistory','agent.interrupt','agent.sendMessage','agent.usage.get','agent.usage.clear']},
 },additionalProperties:method}
 const oneShotSettings = {...object({...common,methods,events:object(launchSettings)}),
   anyOf:[{properties:{methods:{}},required:['methods']},{properties:{events:{}},required:['events']}]}
@@ -33,7 +34,7 @@ const variant = (settings,executors) => object({settings,executors},['settings',
 export const runConfigurationSchema = {
   type:'object',$defs:{pattern},oneOf:[
     variant(oneShotSettings,object({mode:{const:'oneShot'},poolSize:{type:'integer',minimum:1,maximum:20},maxLifetimeMs:duration},['mode'])),
-    variant(object({...common,cwd:launchSettings.cwd,trackContext:{type:'boolean'}}),object({mode:{const:'persistent'},idleTimeoutMs:{anyOf:[duration,{type:'null'}]},
+    variant(object({...common,cwd:launchSettings.cwd,trackContext:{type:'boolean'},maxSessionBytes:sessionLimit}),object({mode:{const:'persistent'},idleTimeoutMs:{anyOf:[duration,{type:'null'}]},
       maxRestarts:{type:'integer',minimum:0,maximum:10}},['mode'])),
   ],
 }
@@ -42,6 +43,7 @@ const status = object({status:{enum:['idle','working']},sender:string},['status'
 const message = object({id:messageId,role:{enum:['user','assistant','event']},text:string,
   sender:string,truncated:{const:true}},['id','role','text'])
 export const persistentFeatures = {
+  ...sessionFeatures,
   'agent.sendMessage':{type:'method',version:'1',description:'Send a message to this agent.',
     schema:{input:object({input:string},['input']),output:object({accepted:{const:true},messageId},['accepted','messageId'])}},
   'agent.getHistory':{type:'method',version:'1',description:'Read a chronological page of chat history.',

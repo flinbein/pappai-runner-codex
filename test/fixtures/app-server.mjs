@@ -1,10 +1,12 @@
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 
 const log = process.argv[2]
+const rollout = id => 'sessions/rollout-test-'+id+'.jsonl'
 let threadId, turnId, sessionLogin
 let compactions = 0
+let deletionFailed = false
 const send = value => process.stdout.write(JSON.stringify(value) + '\n')
 const complete = status => send({method:'turn/completed', params:{threadId, turn:{id:turnId,status,items:[]}}})
 for await (const line of createInterface({input:process.stdin})) {
@@ -36,6 +38,19 @@ for await (const line of createInterface({input:process.stdin})) {
       send({id,error:{code:-32000,message:'missing history'}})
     } else ok({thread:{id:threadId}})
   }
+  if (method === 'thread/read') {
+    ok({thread:{id:threadId,createdAt:1700000000,path:process.env.PAPPAI_TEST_SESSION_FILES ? '/state/codex/'+rollout(threadId) : null}})
+  }
+  if (method === 'thread/delete') {
+    if (threadId !== params.threadId) throw Error('wrong thread to delete')
+    if (process.env.PAPPAI_TEST_SESSION_DELETE_FAIL === '1' && !deletionFailed) {
+      deletionFailed=true
+      send({id,error:{code:-32603,message:'injected failure'}})
+    } else {
+      if (process.env.PAPPAI_TEST_SESSION_FILES) unlinkSync(rollout(threadId))
+      ok({})
+    }
+  }
   if (method === 'thread/items/list') {
     if (params.threadId !== threadId) throw Error('wrong history')
     ok({nextCursor:null,data:[
@@ -49,6 +64,10 @@ for await (const line of createInterface({input:process.stdin})) {
     if (params.threadId !== threadId) throw Error('wrong thread')
     appendFileSync(log, JSON.stringify({accepted:threadId}) + '\n')
     turnId=randomUUID()
+    if (process.env.PAPPAI_TEST_SESSION_FILES) {
+      mkdirSync('sessions',{recursive:true})
+      writeFileSync(rollout(threadId),'X'.repeat(100))
+    }
     const record=JSON.parse(params.input[0].text)
     const data=record?.method || record?.event ? record.data : record
     if (data === 'exit') process.exit(19)

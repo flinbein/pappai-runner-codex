@@ -3,6 +3,7 @@ import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import { history, inputMessage, sessionSender } from './history.mjs'
+import { sessionMeasurement } from './session.mjs'
 import { ContextMeasurements } from './context.mjs'
 import { AppServer } from './client.mjs'
 import { dynamicTools, toolMethods } from './tools.mjs'
@@ -94,6 +95,13 @@ function resultOf(text,validate) {
 class Worker {
   #incoming = Promise.withResolvers()
   #context
+  #session = null
+  #saved = false
+  #sessionResetError
+  #resetGate
+  #resetting
+  #resetSession
+  #sampleSession
   #compactRequested = false
   #compacting
   #queued = false
@@ -110,7 +118,8 @@ class Worker {
   #started = false
   #outgoing = new Map()
 
-  constructor(job,emit) {
+  constructor(job,emit,usage) {
+    this.usage=usage
     this.job = job
     this.emit = (type,fields={}) => emit(type,{appId:job.appId,id:job.id,...fields})
     this.persistent = job.mode === 'persistent'
@@ -197,12 +206,52 @@ class Worker {
   }
 
   #startCompaction() {
-    if (!this.#compactRequested || this.#compacting || this.#stopping) return
+    if (!this.#compactRequested || this.#compacting || this.#resetGate || this.#stopping) return
     this.#compactRequested = false
     this.#compacting = this.#client.compact(this.#threadId).catch(error => {
       // A lost acknowledgement can leave a native turn running.
       if (!error.rpcRejected) this.stop(error.message)
-    }).finally(() => { this.#compacting = undefined })
+    }).then(async () => {
+      if (!this.#stopping) await this.#sampleSession()
+    }).finally(() => {
+      this.#compacting = undefined
+      this.#startSessionReset()
+    })
+  }
+
+  #startSessionReset() {
+    if (!this.#resetGate || this.#resetting || this.#compacting || this.#turnItem || this.#stopping) return
+    this.#compactRequested = false
+    const sessionId = this.#threadId
+    const previous = this.#sessionInfo()
+    const previousContext = this.#context?.current
+    this.#resetting = this.#resetSession().then(() => {
+      this.#session = null
+      this.#sessionResetError = undefined
+      this.publish('agent.session.cleared',{sessionId})
+      if (previous) this.publish('agent.session.updated',{previous,current:null})
+      this.publish('agent.historyChanged',{})
+      if (previousContext) this.publish('agent.context.updated',{previous:previousContext,current:null})
+      this.#resetGate?.resolve()
+      this.#resetGate = undefined
+    }).catch(() => {
+      this.#sessionResetError = 'Session reset failed. Retry clearing the session to resume queued work.'
+      this.publish('agent.session.updated',{previous,current:this.#sessionInfo()})
+    }).finally(() => { this.#resetting = undefined })
+  }
+
+  #sessionInfo() {
+    if (!this.#saved) return null
+    const snapshot = this.#session ?? {sessionId:this.#threadId,startedAt:null,sizeBytes:null}
+    return this.#sessionResetError ? {...snapshot,resetError:this.#sessionResetError} : snapshot
+  }
+
+  #requestSessionReset() {
+    if (this.#saved || this.#turnItem) {
+      this.#resetGate ??= Promise.withResolvers()
+      this.#startSessionReset()
+    }
+    return {accepted:true}
   }
 
   async read(item) {
@@ -211,11 +260,14 @@ class Worker {
       if (item.method === 'agent.context.get') return this.#context.current
       if (item.method === 'agent.context.compaction.get') return {lastCompactedAt:this.#context.lastCompactedAt}
       if (item.method === 'agent.context.compact') {
+        if (this.#resetGate) throw Error('Session reset in progress')
         if (!this.#compacting) this.#compactRequested = true
         if (!this.#turnItem) this.#startCompaction()
         return {accepted:true}
       }
     }
+    if (item.method === 'agent.session.get') return this.#sessionInfo()
+    if (item.method === 'agent.session.clear') return this.#requestSessionReset()
     if (item.method === 'agent.status.get') return this.status()
     if (item.method === 'agent.getHistory')
       return history(this.#client,this.#threadId,item.data,this.#hasTurns,[...this.#pendingChat])
@@ -251,6 +303,7 @@ class Worker {
     if (this.#stopping) return
     this.#stopping = true
     this.#incoming.resolve(null)
+    this.#resetGate?.resolve()
     for (const pending of this.#outgoing.values()) pending.reject(Error('Worker stopped'))
     this.#client?.close()
   }
@@ -296,21 +349,72 @@ class Worker {
         ...(instructions !== undefined && {developerInstructions:instructions}),
         ...spec.threadParams,
       }
-      let stored = this.persistent && await savedThread(spec.stateFile)
-      const response = stored
-        ? await client.rpc('thread/resume',{...params,threadId:stored,excludeTurns:true})
-        : await client.rpc('thread/start',{...params,ephemeral:!this.persistent,dynamicTools})
-      const threadId = response.thread?.id
-      if (!threadId || typeof threadId !== 'string' || (stored && threadId !== stored)) throw Error('Invalid Codex thread identity')
-      if (this.#stopping) return
-      if (this.persistent && settings.trackContext === true) {
-        this.#context = new ContextMeasurements(spec.stateFile,threadId,data=>this.publish('agent.context.updated',data,true))
-        client.onNotification = (method,params) => this.#context.observe(method,params)
+      let usageSeedThread
+      if (this.usage) client.onUsage = event => {
+        try { this.usage.observe(this.job.appId,event,{seed:usageSeedThread===event.threadId}) }
+        catch { this.emit('stderr',{data:Buffer.from('Unable to record Codex token usage\n').toString('base64')}) }
       }
+      const startThread = async stored => {
+        usageSeedThread = stored
+        const response = stored
+          ? await client.rpc('thread/resume',{...params,threadId:stored,excludeTurns:true})
+          : await client.rpc('thread/start',{...params,ephemeral:!this.persistent,dynamicTools})
+        const threadId = response.thread?.id
+        if (!threadId || typeof threadId !== 'string' || (stored && threadId !== stored))
+          throw Error('Invalid Codex thread identity')
+        this.#threadId = threadId
+        this.#saved = this.persistent && !!stored
+        this.#hasTurns = !!stored
+        if (this.persistent && settings.trackContext === true) {
+          this.#context = new ContextMeasurements(spec.stateFile,threadId,data=>this.publish('agent.context.updated',data,true))
+          client.onNotification = (method,params) => this.#context.observe(method,params)
+        }
+      }
+      if (this.persistent) {
+        const resetFile = spec.stateFile + '.reset'
+        const pending = await savedThread(resetFile)
+        this.#sampleSession = async (publishUpdate = true) => {
+          if (!this.#saved || this.#resetGate) return
+          const previous = this.#session
+          const threadId = this.#threadId
+          let current
+          try { current = await sessionMeasurement(client,spec.stateFile,threadId) }
+          catch { return }
+          if (this.#stopping || this.#resetGate || threadId !== this.#threadId) return
+          this.#session = current
+          const overLimit = settings.maxSessionBytes !== undefined && current.sizeBytes >= settings.maxSessionBytes
+          const selfUpdate = this.#active?.event === 'agent.session.updated' && this.#active.from === this.job.appId
+          if (publishUpdate && JSON.stringify(previous) !== JSON.stringify(current))
+            this.publish('agent.session.updated',{previous,current},!overLimit && !selfUpdate)
+          if (overLimit) this.#requestSessionReset()
+        }
+        this.#resetSession = async () => {
+          if (!this.#saved) return
+          const threadId = this.#threadId
+          if (!await savedThread(resetFile)) await rename(spec.stateFile,resetFile)
+          try { await client.rpc('thread/delete',{threadId}) }
+          catch (error) {
+            if (error.nativeCode !== -32600 || error.nativeMessage !== 'no rollout found for thread id '+threadId)
+              throw error
+          }
+          await unlink(resetFile)
+          this.#saved = false
+          this.#hasTurns = false
+          try { await startThread() }
+          catch (error) { this.stop(error.message); throw error }
+        }
+        if (pending) {
+          this.#threadId = pending
+          this.#saved = true
+          this.#resetGate = Promise.withResolvers()
+          this.#startSessionReset()
+        } else await startThread(await savedThread(spec.stateFile))
+      } else await startThread()
+      if (this.#stopping) return
       this.#started = true
-      this.#threadId = threadId
-      this.#hasTurns = !!stored
       this.emit('started',this.persistent ? {chatControls:true} : {})
+      // A resumed session already crossed its previous thresholds.
+      if (this.#saved && !this.#resetGate) await this.#sampleSession(false)
       if (!this.job.holdFirst) this.deliver(this.job)
       while (!this.#stopping) {
         const item = await this.#incoming.promise
@@ -319,16 +423,17 @@ class Worker {
         if (this.#stopping) break
         this.#active = item
         await this.#compacting
+        if (this.#resetGate && item.method !== 'agent.session.clear' && item.method !== 'agent.session.get') await this.#resetGate.promise
         if (this.#stopping) break
         const fields = {id:item.id,workerId:this.job.id}
         try {
-          if (item.method === 'agent.getHistory' || this.persistent && (item.method === 'agent.status.get' || item.method?.startsWith('agent.context.'))) {
+          if (item.method === 'agent.getHistory' || this.persistent && (item.method === 'agent.status.get' || item.method?.startsWith('agent.context.') || item.method?.startsWith('agent.session.'))) {
             const result = await this.read(item)
             if (!this.#stopping && this.#cancelled !== item.id) this.emit('reply',{...fields,result})
           } else if (item.method === 'agent.interrupt') {
             throw Error('No active Codex turn')
           } else if (this.#cancelled !== item.id) {
-            const {params:request,validate} = turnRequest(threadId,item,settings,effort,this.persistent)
+            const {params:request,validate} = turnRequest(this.#threadId,item,settings,effort,this.persistent)
             if (spec.environment) {
               request.environments=[{environmentId:'app',cwd:appCwd}]
               request.sandboxPolicy={type:'externalSandbox',networkAccess:this.job.sandbox.network?'enabled':'restricted'}
@@ -337,9 +442,9 @@ class Worker {
             this.publish('agent.status.updated',this.status())
             const record = await client.turn(request,async () => {
               if (this.#cancelled === item.id) this.#interrupt()
-              if (this.persistent && !stored) {
-                await saveThread(spec.stateFile,threadId)
-                stored = threadId
+              if (this.persistent && !this.#saved) {
+                await saveThread(spec.stateFile,this.#threadId)
+                this.#saved = true
               }
               if (this.persistent) this.accepted(item)
             }).catch(error => {
@@ -367,6 +472,8 @@ class Worker {
             this.#pendingChat = []
             this.publish('agent.historyChanged',{})
             this.publish('agent.status.updated',this.status())
+            if (this.persistent && !this.#resetGate && !this.#stopping) await this.#sampleSession()
+            this.#startSessionReset()
             this.#startCompaction()
           }
           clearTimeout(this.#cancelTimer)
@@ -374,6 +481,7 @@ class Worker {
           this.#active = undefined
           this.#cancelled = undefined
         }
+        await this.#resetGate?.promise
         if (!this.#stopping) this.emit('written',fields)
         if (this.#outgoing.size) this.stop()
         if (!this.persistent) break
@@ -385,6 +493,7 @@ class Worker {
       clearTimeout(lifetime)
       this.#stopping = true
       const stopped = await this.#client?.close()
+      await this.#resetting
       try { await spec?.environment?.close() } catch { this.#issue ??= 'APP environment cleanup failed' }
       if (stopped === false) this.#issue = 'Codex executor stop could not be confirmed'
       else {
@@ -400,7 +509,8 @@ export class RunnerHost {
   #workers = new Map()
   #closing = false
 
-  constructor(config,prepare,emit) {
+  constructor(config,prepare,emit,usage) {
+    this.usage=usage
     this.config = config
     this.prepare = prepare
     this.emit = emit
@@ -414,7 +524,7 @@ export class RunnerHost {
         this.emit('exit',{appId:job.appId,id:job.id,startFailed:true,issue:'Codex worker already active or closing'})
         return
       }
-      const worker = new Worker(job,this.emit)
+      const worker = new Worker(job,this.emit,this.usage)
       this.#workers.set(job.id,worker)
       worker.done = worker.run(this.config,this.prepare).finally(() => this.#workers.delete(job.id))
       return
