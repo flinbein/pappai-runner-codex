@@ -35,16 +35,24 @@ export class UsageStore {
     this.directory=directory
   }
 
-  #open() {
+  #open(existingOnly=false) {
     if (this.#db) return this.#db
     const directory=this.directory
     if (normalize(directory)!==directory || !directory.startsWith('/run/pappai/private/'))
       throw Error('Invalid runner usage directory')
-    mkdirSync(directory,{recursive:true,mode:0o700})
-    const info=lstatSync(directory)
+    if (!existingOnly) mkdirSync(directory,{recursive:true,mode:0o700})
+    const info=lstatSync(directory,{throwIfNoEntry:false})
+    if (!info && existingOnly) return
     if (!info.isDirectory() || realpathSync(directory)!==directory || (info.mode & 0o077)!==0 ||
         info.uid!==process.geteuid()) throw Error('Runner usage directory must be private')
-    this.#db=new DatabaseSync(join(directory,'usage.sqlite'))
+    const file=join(directory,'usage.sqlite')
+    if (existingOnly && !lstatSync(file,{throwIfNoEntry:false})) return
+    for (const suffix of ['', '-journal', '-wal', '-shm']) {
+      const storage=lstatSync(file+suffix,{throwIfNoEntry:false})
+      if (storage && (!storage.isFile() || storage.nlink!==1 || storage.uid!==process.geteuid()))
+        throw Error('Invalid runner usage storage')
+    }
+    this.#db=new DatabaseSync(file)
     this.#db.exec(`CREATE TABLE IF NOT EXISTS app_usage(
       app TEXT PRIMARY KEY, since TEXT NOT NULL, total TEXT NOT NULL, baseline TEXT NOT NULL
     ) STRICT;
@@ -90,6 +98,29 @@ export class UsageStore {
         db.prepare('UPDATE app_usage SET total=? WHERE app=?').run(JSON.stringify(total),app)
         db.prepare('INSERT INTO thread_usage VALUES(?,?,?) ON CONFLICT(app,thread) DO UPDATE SET counters=excluded.counters')
           .run(app,thread,JSON.stringify(next))
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  cleanup(appIds,reconcile) {
+    const db=this.#open(true)
+    if (!db) return
+    const existing=new Set(appIds)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const removed=reconcile
+        ? db.prepare('SELECT app FROM app_usage UNION SELECT app FROM thread_usage').all()
+          .map(({app})=>app).filter(app=>!existing.has(app))
+        : existing
+      const appRow=db.prepare('DELETE FROM app_usage WHERE app=?')
+      const threadRows=db.prepare('DELETE FROM thread_usage WHERE app=?')
+      for (const app of removed) {
+        threadRows.run(app)
+        appRow.run(app)
       }
       db.exec('COMMIT')
     } catch (error) {

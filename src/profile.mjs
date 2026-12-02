@@ -4,6 +4,7 @@ import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import { mcpMethod } from './http-mcp.mjs';
+import { nodeIdPattern } from './storage-keys.mjs';
 const methods = ['setup','status','remove','mcp.get','mcp.set','mcp.delete'];
 const maxBytes = 1024 * 1024;
 const profileOperations = new Map();
@@ -20,14 +21,18 @@ export function withProfileLock(config, id, work) {
   return operation;
 }
 
-async function directory(config, id, create) {
+export async function profilesRoot(config, create) {
   const root = config.profilesDir ?? process.env.PAPPAI_PROFILES_DIR ?? '/run/pappai/private/profiles';
   if (typeof root !== 'string' || !isAbsolute(root) || root !== resolve(root)) throw Error('Invalid profiles directory');
   if (process.platform === 'linux' && !root.startsWith('/run/pappai/private/')) throw Error('Profiles must use the private mount');
-  if (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw Error('Invalid profile ID');
   if (create) await mkdir(root,{recursive:true,mode:0o700});
-  if (await realpath(root) !== root) throw Error('Invalid profiles directory');
-  let dir = root;
+  if (!(await lstat(root)).isDirectory() || await realpath(root) !== root) throw Error('Invalid profiles directory');
+  return root;
+}
+
+async function directory(config, id, create) {
+  if (typeof id !== 'string' || !nodeIdPattern.test(id)) throw Error('Invalid profile ID');
+  let dir = await profilesRoot(config,create);
   const name = config.runnerName ?? 'codex';
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name)) throw Error('Invalid runner name');
   for (const part of [id,name]) {

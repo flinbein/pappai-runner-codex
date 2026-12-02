@@ -1,4 +1,5 @@
 import { UsageStore, usageMethods } from './usage.mjs'
+import { cleanupNodeData, readNodeInventory, validNodeInventory } from './node-cleanup.mjs'
 import { RunnerHost } from './host.mjs'
 import { catalogModels, prepareWorker, privateDir } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
@@ -66,6 +67,11 @@ async function modelChoices() {
 }
 async function runnerCall({id,method,data}) {
   try {
+    if (method==='@node.cleanup') {
+      if (!validNodeInventory(data)) throw Error('Invalid node cleanup arguments')
+      await models.waitForWrites(data.apps)
+      return send('runnerReply',{id,result:await cleanupNodeData(config,usage,data)})
+    }
     if (method==='@terminal.prepare' || method==='@terminal.close') {
       const result = method==='@terminal.prepare' ? await terminals.prepare(data) : await terminals.closeSession(data?.session)
       return send('runnerReply',{id,result})
@@ -101,6 +107,10 @@ async function close() {
   usage.close()
   if (process.connected) process.disconnect()
 }
+const inventory=await readNodeInventory(process.env.PAPPAI_RUNNER_NODE_INVENTORY,
+  process.env.PAPPAI_RUNNER_NODE_INVENTORY_FILE)
+if (inventory) await cleanupNodeData(config,usage,inventory,{reconcile:true}).catch(error=>console.error(error.message))
+
 process.on('message', message => {
   if (message?.type === 'close') void close()
   else if (message?.type === 'runnerCall') void runnerCall(message)
@@ -109,7 +119,7 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,persistentAppMethods:modelMethods,methods:runnerMethods,profileTerminalMethods,
+send('runnerReady',{kind:'codex',nodeCleanup:true,settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,persistentAppMethods:modelMethods,methods:runnerMethods,profileTerminalMethods,
   appDocuments:{agent:{version:'1',description:'Methods and events for managing a Codex agent.',
     doc:'Read the features advertised by this APP to see which agent operations are available. Persistent agents also expose chat and session controls.'}},
   templates:templates.map(t=>({...t,readManifest:true}))})

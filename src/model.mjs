@@ -1,7 +1,8 @@
-import {createHash, randomUUID} from 'node:crypto'
+import {randomUUID} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {rename, unlink, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
+import {appStorageKey} from './storage-keys.mjs'
 
 const keys=['model','effort']
 const selectionValue={type:'string',minLength:1,maxLength:128}
@@ -56,7 +57,7 @@ export class ModelControls {
   }
 
   #file(appId) {
-    return join(this.#directory,createHash('sha256').update(appId).digest('hex')+'.json')
+    return join(this.#directory,appStorageKey(appId)+'.json')
   }
 
   #read(file) {
@@ -106,6 +107,10 @@ export class ModelControls {
     return pair
   }
 
+  async waitForWrites(appIds) {
+    await Promise.allSettled(appIds.map(id=>this.#pending.get(id)))
+  }
+
   async call(appId,method,data,settings={}) {
     if (!Object.hasOwn(modelMethods,method)) throw Error('Unknown APP method')
     if (!data || typeof data!=='object' || Array.isArray(data)) throw Error('Invalid model method arguments')
@@ -117,11 +122,14 @@ export class ModelControls {
       const catalog=await this.#catalog()
       return {models:[...catalog.values()].map(({isDefault,...entry})=>entry)}
     }
-    await this.prepare()
-    if (method==='agent.model.get') return settingsPair(this.#read(this.#file(appId)),settings)
+    if (method==='agent.model.get') {
+      await this.prepare()
+      return settingsPair(this.#read(this.#file(appId)),settings)
+    }
 
     // Serialize edits of a pair while catalog and state I/O are in progress.
     const pending=(this.#pending.get(appId) ?? Promise.resolve()).catch(()=>{}).then(async()=>{
+      await this.prepare()
       const file=this.#file(appId)
       const saved=this.#read(file)
       const previous=settingsPair(saved,settings)

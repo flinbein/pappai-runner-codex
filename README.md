@@ -57,6 +57,8 @@ For a manual import, place a Codex `auth.json` in a directory the caller can rea
 
 The runner supports API keys and imported ChatGPT subscription credentials. Each installation stores its connection at `profiles/<profileId>/<runnerName>/` and coordinates token refresh across its APPs. The default installation named `codex` keeps its existing history under `state/`. Other installations keep their history under `state/instances/<runnerName>/`. Each subscription worker receives only short-lived credentials. The rotation test uses the native Codex CLI and a local OAuth test server.
 
+After a node is deleted, compatible controllers ask each available Codex installation to remove its saved state for that node. This includes persistent conversations, APP model overrides and usage records, and the installation's stored PROFILE connection and MCP credentials. Each installation checks for deleted nodes at startup when the controller supplies a complete inventory. Older controllers leave saved state in place at startup.
+
 ### Interactive PROFILE terminal
 
 On an enabled, authorized PROFILE, open **Methods → codex.terminal → Start** or run `pappai cli PROFILE_ID codex.terminal` from a USER terminal. Substitute your installation name for `codex`. The USER needs a method permit and a matching PROFILE scope entry. Each launch opens a private Codex session at the USER's configured `HOME`, or in private `/tmp` when unset. Its shell and stdio MCP use that USER's filesystem and permissions. Start with `pappai_discover`, inspect the feature with `pappai_help`, then invoke it with `pappai_call`.

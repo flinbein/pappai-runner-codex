@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { AppServer } from './client.mjs';
 import { resolveHttpMcp } from './http-mcp.mjs';
 import { sessionAuth } from './session-auth.mjs';
 import { executorSettings, generatedImagesPath } from './tools.mjs';
+import { appStorageKey } from './storage-keys.mjs';
 
 const cliPath = '/opt/codex/bin/codex';
 const home = '/state/codex';
@@ -25,11 +25,11 @@ function protectedBinary(path, mounts) {
   return enclosing.length > 0 && enclosing.filter(({target}) => target.length === depth).every(mount => mount.readonly);
 }
 
-export async function privateDir(path) {
+export async function privateDir(path, create = true) {
   if (typeof path !== 'string' || !isAbsolute(path) || normalize(path) !== path) {
     throw new Error('Expected an absolute canonical runner state directory');
   }
-  await mkdir(path, { recursive: true, mode: 0o700 });
+  if (create) await mkdir(path, { recursive: true, mode: 0o700 });
   const stat = await lstat(path);
   if (!stat.isDirectory() || await realpath(path) !== path || (stat.mode & 0o077) !== 0 ||
       stat.uid !== process.geteuid()) throw new Error('Runner state directory must be private and owned by the runner');
@@ -186,8 +186,7 @@ export async function prepareWorker(config, job) {
   if (!job.profileId || typeof job.appId !== 'string' || !job.appId ||
       !['oneShot','persistent'].includes(job.mode)) throw new Error('Invalid Codex worker assignment');
   const auth = await sessionAuth(config, job.profileId, rotateProfile);
-  const key = createHash('sha256').update(job.appId).digest('hex');
-  const state = job.mode === 'persistent' ? join(config.stateDir, key) : null;
+  const state = job.mode === 'persistent' ? join(config.stateDir, appStorageKey(job.appId)) : null;
   return {...await namespace(config, state, null, await resolveHttpMcp(config,job),
     executorSettings(job)?.imagegen === true), sessionAuth:auth};
 }
