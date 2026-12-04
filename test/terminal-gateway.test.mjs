@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { openModelGateway } from '../src/terminal-gateway.mjs';
 
 async function fixture(t,handler,auth) {
-  const dir = await mkdtemp('/tmp/model-gateway-');
+  const dir = await mkdtemp(join(tmpdir(),'model-gateway-'));
   const upstream = createServer(handler);
   upstream.listen(0,'127.0.0.1');
   await once(upstream,'listening');
-  const socketPath = join(dir,'model.sock'), life = new AbortController();
+  const socketPath = process.platform==='win32' ? '\\\\.\\pipe\\pappai-test-'+randomUUID() : join(dir,'model.sock');
+  const life = new AbortController();
   const close = await openModelGateway(socketPath,auth ?? {getTokens:async () => ({type:'apiKey',apiKey:'fixture-key'})},
     'http://127.0.0.1:' + upstream.address().port + '/fixed',life.signal);
   t.after(async () => {
@@ -32,8 +35,8 @@ async function fixture(t,handler,auth) {
   return {send,life};
 }
 
-const linux = {skip:process.platform !== 'linux',timeout:10000};
-test('only model turns reach the fixed upstream and client headers stay local',linux,async t => {
+const options = {timeout:10000};
+test('only model turns reach the fixed upstream and client headers stay local',options,async t => {
   let calls = 0;
   const {send} = await fixture(t,async (req,res) => {
     calls++;
@@ -64,7 +67,7 @@ test('only model turns reach the fixed upstream and client headers stay local',l
   assert.equal(calls,1);
 });
 
-test('subscription retries once with the refreshed account token',linux,async t => {
+test('subscription retries once with the refreshed account token',options,async t => {
   let calls = 0, refreshes = 0;
   const login = {type:'chatgptAuthTokens',accessToken:'old',chatgptAccountId:'fixture-account'};
   const {send} = await fixture(t,(req,res) => {
@@ -86,7 +89,7 @@ test('subscription retries once with the refreshed account token',linux,async t 
 });
 
 for (const disconnect of ['client','session']) {
-  test('streams the first SSE event and cancels upstream on ' + disconnect + ' close',linux,async t => {
+  test('streams the first SSE event and cancels upstream on ' + disconnect + ' close',options,async t => {
     const closed = Promise.withResolvers();
     const {send,life} = await fixture(t,(_req,res) => {
       res.once('close',closed.resolve);
@@ -101,3 +104,40 @@ for (const disconnect of ['client','session']) {
     await closed.promise;
   });
 }
+
+test('image requests use fixed routes and accept only inline images without account resources',options,async t => {
+  const received = [];
+  const {send} = await fixture(t,async (req,res) => {
+    const parts = [];
+    for await (const chunk of req) parts.push(chunk);
+    received.push([req.url,JSON.parse(Buffer.concat(parts)),req.headers.authorization,req.headers['x-openai-actor-authorization']]);
+    res.writeHead(200,{'content-type':'application/json'}).end('{"data":[]}');
+  });
+  const generation = {model:'gpt-image-2',prompt:'A green cube',quality:'auto',size:'auto',background:'auto'};
+  const image = {image_url:'data:image/png;base64,Zm9v'};
+  const edit = {...generation,images:[image]};
+  for (const [path,body] of [
+    ['/v1/images/generations',generation],['/v1/images/edits',edit],
+  ]) {
+    const response = await send({path,body});
+    assert.equal(response.statusCode,200);
+    response.resume();
+  }
+  for (const [path,body] of [
+    ['/v1/images/edits',{...edit,images:[{file_id:'another-account-image'}]}],
+    ['/v1/images/edits',{...edit,images:[{image_url:'https://example.test/image.png'}]}],
+    ['/v1/images/edits',{...edit,mask:{file_id:'another-account-mask'}}],
+    ['/v1/images/generations',{...generation,n:2}],
+    ['/v1/images/generations',{...generation,images:[image]}],
+    ['/v1/images/generations?other=true',generation],
+    ['/v1/files',generation],
+  ]) {
+    const response = await send({path,body});
+    assert.ok(response.statusCode>=400);
+    response.resume();
+  }
+  assert.deepEqual(received,[
+    ['/fixed/images/generations',generation,'Bearer fixture-key',undefined],
+    ['/fixed/images/edits',edit,'Bearer fixture-key',undefined],
+  ]);
+});

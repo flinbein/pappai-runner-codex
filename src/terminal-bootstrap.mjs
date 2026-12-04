@@ -8,6 +8,8 @@ import { createServer, request } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const routes = new Set(['/v1/responses','/v1/images/generations','/v1/images/edits']);
+
 export async function runTerminal(binary,socket,user) {
   const admin = user !== undefined;
   if (admin ? !socket.startsWith('/run/pappai/private/terminals/') || process.cwd() !== '/workspace' :
@@ -18,9 +20,9 @@ export async function runTerminal(binary,socket,user) {
   // A network-enabled sandbox can share host loopback with other sessions.
   // Only this TUI has the ephemeral bridge credential.
   const server = createServer({maxHeaderSize:16384},(req,res) => {
-    if (req.method !== 'POST' || req.url !== '/v1/responses') { res.writeHead(404).end(); return; }
+    if (req.method !== 'POST' || !routes.has(req.url)) { res.writeHead(404).end(); return; }
     if (req.headers.authorization !== 'Bearer ' + key) { res.writeHead(403).end(); return; }
-    const upstream = request({socketPath:socket,method:'POST',path:'/v1/responses',
+    const upstream = request({socketPath:socket,method:'POST',path:req.url,
       headers:{'content-type':req.headers['content-type'] || '',
         ...(req.headers['content-encoding'] && {'content-encoding':req.headers['content-encoding']})}},reply => {
       res.writeHead(reply.statusCode,{'content-type':reply.headers['content-type'] || 'text/plain'});
@@ -52,6 +54,9 @@ export async function runTerminal(binary,socket,user) {
     set('model_providers.pappai.base_url','http://127.0.0.1:' + server.address().port + '/v1');
     set('model_providers.pappai.wire_api','responses');
     set('model_providers.pappai.env_key','PAPPAI_MODEL_SESSION');
+    // Codex exposes the native Images client for actor-auth providers. This
+    // marker stays at the loopback bridge; only the runner supplies account auth.
+    set('model_providers.pappai.http_headers.x-openai-actor-authorization','pappai-terminal');
     set('model_providers.pappai.supports_websockets',false);
     set('mcp_servers.pappai.command','/usr/local/bin/pappai');
     set('mcp_servers.pappai.args',admin ? ['mcp','-u',user] : ['mcp']);
@@ -60,7 +65,9 @@ export async function runTerminal(binary,socket,user) {
     set('web_search','disabled');
     set('features.code_mode',true);
     set('features.code_mode_host',true);
-    for (const feature of ['hooks','plugins','remote_plugin','image_generation','workspace_dependencies']) {
+    set('features.image_generation',true);
+    set('features.image_generation_animation',false);
+    for (const feature of ['hooks','plugins','remote_plugin','workspace_dependencies']) {
       set('features.' + feature,false);
     }
     set('project_doc_max_bytes',admin ? 0 : 32768);

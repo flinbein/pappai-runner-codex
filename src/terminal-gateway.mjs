@@ -3,14 +3,22 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const maxBody = 32 * 1024 * 1024;
+const routes = new Map([
+  ['/v1/responses','/responses'],
+  ['/v1/images/generations','/images/generations'],
+  ['/v1/images/edits','/images/edits'],
+]);
 
-function endpoint(baseUrl, subscription) {
+const imageFields = new Set(['model','prompt','background','quality','size','n']);
+const inlineImage = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+function endpoint(baseUrl, subscription, route) {
   const url = new URL(baseUrl ?? (subscription ? 'https://chatgpt.com/backend-api/codex' : 'https://api.openai.com/v1'));
   if (url.username || url.password || url.search || url.hash ||
       !(url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(url.hostname))) {
     throw Error('Invalid administrator model endpoint');
   }
-  url.pathname = url.pathname.replace(/\/$/,'') + '/responses';
+  url.pathname = url.pathname.replace(/\/$/,'') + route;
   return url;
 }
 
@@ -18,7 +26,7 @@ class RequestError extends Error {
   constructor(status) { super(); this.status = status; }
 }
 
-async function modelInput(request) {
+async function jsonInput(request) {
   if (request.headers['content-encoding'] || request.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new RequestError(415);
   }
@@ -32,6 +40,10 @@ async function modelInput(request) {
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw new RequestError(400); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new RequestError(400);
+  return body;
+}
+
+function modelInput(body) {
   // A shared PROFILE may pay for turns, but must never become a way to look
   // up another user's saved responses, conversations, files or tool resources.
   if (body.previous_response_id || body.conversation || body.prompt || body.background ||
@@ -68,15 +80,29 @@ async function modelInput(request) {
     }
   }
   body.store = false;
-  return JSON.stringify(body);
+}
+
+function imageInput(body, edit) {
+  if (Object.keys(body).some(key => !imageFields.has(key) && !(edit && key === 'images')) ||
+      body.model !== 'gpt-image-2' || typeof body.prompt !== 'string' || !body.prompt.trim() ||
+      body.prompt.length > 32_000 || (body.n !== undefined && body.n !== 1) ||
+      (body.background !== undefined && !['auto','opaque','transparent'].includes(body.background)) ||
+      (body.quality !== undefined && !['auto','low','medium','high'].includes(body.quality)) ||
+      (body.size !== undefined && body.size !== 'auto')) throw new RequestError(400);
+  if (!edit) return;
+  if (!Array.isArray(body.images) || !body.images.length || body.images.length > 5 ||
+      body.images.some(image => !image || typeof image !== 'object' || Object.keys(image).length !== 1 ||
+        typeof image.image_url !== 'string' || !inlineImage.test(image.image_url))) throw new RequestError(400);
 }
 
 export async function openModelGateway(socket, auth, baseUrl, lifetime) {
   // Validate before listening. No per-request input selects the destination.
-  const apiUrl = endpoint(baseUrl,false), subscriptionUrl = endpoint(baseUrl,true);
+  const upstreams = new Map([...routes].map(([path,route]) =>
+    [path,{api:endpoint(baseUrl,false,route),chatgpt:endpoint(baseUrl,true,route)}]));
   let inflight = 0;
   const server = createServer({maxHeaderSize:16384},async (req,res) => {
-    if (req.method !== 'POST' || req.url !== '/v1/responses') { res.writeHead(404).end(); return; }
+    const upstreamUrls = upstreams.get(req.url);
+    if (req.method !== 'POST' || !upstreamUrls) { res.writeHead(404).end(); return; }
     if (req.headers.authorization || req.headers['chatgpt-account-id'] || req.headers['proxy-authorization']) {
       res.writeHead(400).end(); return;
     }
@@ -87,7 +113,10 @@ export async function openModelGateway(socket, auth, baseUrl, lifetime) {
     const cancel = () => closed.abort();
     res.once('close',cancel);
     try {
-      const body = await modelInput(req);
+      const input = await jsonInput(req);
+      if (req.url === '/v1/responses') modelInput(input);
+      else imageInput(input,req.url === '/v1/images/edits');
+      const body = JSON.stringify(input);
       const login = await auth.getTokens();
       const subscription = login.type === 'chatgptAuthTokens';
       function post(tokens) {
@@ -99,7 +128,7 @@ export async function openModelGateway(socket, auth, baseUrl, lifetime) {
           headers.originator = 'codex_cli_rs';
           headers['OpenAI-Beta'] = 'responses=experimental';
         }
-        return fetch(subscription ? subscriptionUrl : apiUrl,{method:'POST',headers,body,signal,redirect:'manual'});
+        return fetch(subscription ? upstreamUrls.chatgpt : upstreamUrls.api,{method:'POST',headers,body,signal,redirect:'manual'});
       }
       let upstream = await post(login);
       if (upstream.status === 401 && subscription) {
