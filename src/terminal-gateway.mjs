@@ -11,6 +11,8 @@ const routes = new Map([
 
 const imageFields = new Set(['model','prompt','background','quality','size','n']);
 const inlineImage = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+const completedImageEvents = new Set(['image_generation.completed','image_edit.completed']);
+let activeImageRequests = 0;
 
 function endpoint(baseUrl, subscription, route) {
   const url = new URL(baseUrl ?? (subscription ? 'https://chatgpt.com/backend-api/codex' : 'https://api.openai.com/v1'));
@@ -95,6 +97,29 @@ function imageInput(body, edit) {
         typeof image.image_url !== 'string' || !inlineImage.test(image.image_url))) throw new RequestError(400);
 }
 
+async function imageStreamOutput(body) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of body) {
+    length += chunk.byteLength;
+    if (length > maxBody) throw new RequestError(502);
+    chunks.push(chunk);
+  }
+  const frames = Buffer.concat(chunks).toString().split(/\r?\n\r?\n/);
+  for (const frame of frames) {
+    const lines = frame.split(/\r?\n/);
+    const type = lines.find(line=>line.startsWith('event:'))?.slice(6).trim();
+    if (!completedImageEvents.has(type)) continue;
+    const payload = lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5)).join('\n');
+    const event = JSON.parse(payload);
+    const {created_at, b64_json, generation_id, background, output_format, quality, size, usage} = event;
+    if (event.type !== type || !Number.isSafeInteger(created_at) || created_at < 0 ||
+        typeof b64_json !== 'string' || !b64_json) throw new RequestError(502);
+    return {created:created_at,data:[{b64_json,generation_id}],background,output_format,quality,size,usage};
+  }
+  throw new RequestError(502);
+}
+
 export async function openModelGateway(socket, auth, baseUrl, lifetime) {
   // Validate before listening. No per-request input selects the destination.
   const upstreams = new Map([...routes].map(([path,route]) =>
@@ -106,16 +131,18 @@ export async function openModelGateway(socket, auth, baseUrl, lifetime) {
     if (req.headers.authorization || req.headers['chatgpt-account-id'] || req.headers['proxy-authorization']) {
       res.writeHead(400).end(); return;
     }
-    if (inflight >= 4) { res.writeHead(429).end(); return; }
+    const images = req.url !== '/v1/responses';
+    if (inflight >= 4 || (images && activeImageRequests >= 2)) { res.writeHead(429).end(); return; }
     ++inflight;
+    if (images) ++activeImageRequests;
     const closed = new AbortController();
     const signal = AbortSignal.any([lifetime,closed.signal]);
     const cancel = () => closed.abort();
     res.once('close',cancel);
     try {
       const input = await jsonInput(req);
-      if (req.url === '/v1/responses') modelInput(input);
-      else imageInput(input,req.url === '/v1/images/edits');
+      if (images) imageInput(input,req.url === '/v1/images/edits');
+      else modelInput(input);
       const body = JSON.stringify(input);
       const login = await auth.getTokens();
       const subscription = login.type === 'chatgptAuthTokens';
@@ -141,7 +168,14 @@ export async function openModelGateway(socket, auth, baseUrl, lifetime) {
         await upstream.body?.cancel();
         throw new RequestError(upstream.status >= 400 ? upstream.status : 502);
       }
-      res.writeHead(upstream.status,{'content-type':upstream.headers.get('content-type') || 'text/event-stream'});
+      const contentType = upstream.headers.get('content-type') || 'text/event-stream';
+      // The subscription service streams Images results. The native CLI decodes a JSON response.
+      if (images && /^text\/event-stream(?:;|$)/i.test(contentType)) {
+        const output = await imageStreamOutput(upstream.body);
+        res.writeHead(upstream.status,{'content-type':'application/json'}).end(JSON.stringify(output));
+        return;
+      }
+      res.writeHead(upstream.status,{'content-type':contentType});
       res.flushHeaders();
       await pipeline(Readable.fromWeb(upstream.body),res,{signal});
     } catch (error) {
@@ -150,6 +184,7 @@ export async function openModelGateway(socket, auth, baseUrl, lifetime) {
     } finally {
       res.off('close',cancel);
       --inflight;
+      if (images) --activeImageRequests;
     }
   });
   await new Promise((resolve,reject) => {

@@ -141,3 +141,34 @@ test('image requests use fixed routes and accept only inline images without acco
     ['/fixed/images/edits',edit,'Bearer fixture-key',undefined],
   ]);
 });
+
+test('the subscription Images stream becomes a single completed JSON image for Codex',options,async t => {
+  const image = 'iVBORw0KGgo=';
+  const {send} = await fixture(t,async (req,res) => {
+    const data = await Array.fromAsync(req);
+    const input = JSON.parse(Buffer.concat(data));
+    const type = req.url.endsWith('/edits') ? 'image_edit.completed' : 'image_generation.completed';
+    const completed = {type,created_at:123,b64_json:image,generation_id:'img_test',output_format:'png'};
+    res.writeHead(200,{'content-type':'text/event-stream; charset=utf-8'});
+    res.write('event: keepalive\r\ndata: {"type":"keepalive"}\r\n\r\n');
+    res.write('event: image_generation.partial_image\ndata: {"type":"image_generation.partial_image","b64_json":"ignored"}\n\n');
+    if (input.prompt === 'Incomplete') return res.end();
+    res.end('event: '+type+'\r\ndata: '+JSON.stringify(completed)+'\r\n\r\n');
+  });
+  const request = {model:'gpt-image-2',prompt:'Green square'};
+  for (const [path,body] of [
+    ['/v1/images/generations',request],
+    ['/v1/images/edits',{...request,images:[{image_url:'data:image/png;base64,Zm9v'}]}],
+  ]) {
+    const res = await send({path,body});
+    assert.equal(res.statusCode,200);
+    assert.equal(res.headers['content-type'],'application/json');
+    const data = await Array.fromAsync(res);
+    assert.deepEqual(JSON.parse(Buffer.concat(data)),{
+      created:123, data:[{b64_json:image,generation_id:'img_test'}], output_format:'png',
+    });
+  }
+  const incomplete = await send({path:'/v1/images/generations',body:{...request,prompt:'Incomplete'}});
+  assert.equal(incomplete.statusCode,502);
+  incomplete.resume();
+});
