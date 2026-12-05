@@ -1,6 +1,7 @@
 import { RunnerHost } from './host.mjs'
 import { catalogModels, prepareWorker } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
+import { profileDocuments, profileMethodDocs } from './profile-contract.mjs'
 import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
 import { ProfileTerminals } from './profile-terminal.mjs'
 import { join } from 'node:path'
@@ -85,6 +86,7 @@ process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
 send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,methods:runnerMethods,profileTerminalMethods,
+  profileDocuments:profileDocuments(config.runnerName),profileMethodDocs,
   templates:templates.map(t=>({...t,readManifest:true}))})
 attachProfileMethods(config)
 void installation.start().catch(()=>{}) // getVersion and waiting workers expose the issue

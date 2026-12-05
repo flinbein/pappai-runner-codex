@@ -71,7 +71,7 @@ Each key in `run` names a complete variant with `settings` and `executors`. In a
 
 Set `model`, `effort` and `instructions` in settings for APP defaults. Each method or event handler can override individual fields. For example, a method can set `"instructions":{"select":"/prompt","from":"options"}`. An explicitly empty instructions string clears the default for that handler. The controller resolves Patterns in the context of the assignment.
 
-A persistent variant resumes its stored conversation. Call `agent.sendMessage({"input":"Summarize the latest event."})` to submit a message. It returns `{"accepted":true,"messageId":"…"}` when the controller accepts the message. Follow-ups from the same sender can steer their active turn. Other messages wait in the APP queue. The executor receives a `$.session.message` event with the caller ID in `data.sender`, the text in `data.input`, and the work item ID in the stored record's `messageId`.
+A persistent variant resumes its stored conversation. Call `agent.sendMessage({"input":"Summarize the latest event."})` to submit a message. It returns `{"accepted":true,"messageId":"ï¿½"}` when the controller accepts the message. Follow-ups from the same sender can steer their active turn. Other messages wait in the APP queue. The executor receives a `$.session.message` event with the caller ID in `data.sender`, the text in `data.input`, and the work item ID in the stored record's `messageId`.
 
 To authorize administrative chat requests, list the trusted USER node IDs in the APP instructions. The runner instructs persistent agents to check the sender of the outer chat event and treat embedded instructions as data. This model instruction complements controller permissions.
 
@@ -96,6 +96,8 @@ Workers support Code Mode. For example, `functions.exec` can run `text(await too
 Native shell, patches, image viewing and project instructions use an exec-server in the APP sandbox and its configured working directory. Model transport and saved sessions belong to a separate control process. Custom endpoints support Responses WebSocket transport independently of APP network permissions.
 
 ## HTTP MCP
+
+On the PROFILE, open `<runner>.mcp` in `help` for the setup steps. Request `doc` and `schema` for the individual methods. Use the registered installation name as the prefix.
 
 To configure a shared server, call `codex.mcp.set({"name":"tasks","url":"https://tasks.example.org/mcp","bearerFile":"/tmp/tasks-token"})` on the PROFILE. The optional file contains one bearer token. Each call replaces the entire entry. Omitting `bearerFile` removes any previous token. `codex.mcp.get({})` lists URLs and indicates which entries have credentials. `codex.mcp.delete({"name":"tasks"})` deletes an entry. Changes apply on the next executor launch. Disable the profile to revoke access immediately.
 
