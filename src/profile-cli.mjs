@@ -4,14 +4,14 @@ export const profileTerminalMethods = {
   terminal: {
     type:'method', terminal:true,
     description:'Open an interactive Codex terminal using this PROFILE.',
-    doc:'Start a sandboxed terminal as a USER in PROFILE scope. Set asAdministrator to true for full container access in /workspace. This requires unrestricted administrator permissions and a direct panel or administrative CLI launch.',
+    doc:'Use the panel, pappai cli, or pappai_stream_open in terminal mode with input {}. This opens a sandboxed terminal as the calling USER, who needs the method permit and must be in scope of an enabled, authorized PROFILE. The shell and local pappai MCP use that USER’s permissions. For full container access in /workspace, set asAdministrator to true and launch from the panel or administrative CLI with unrestricted administrator permissions. MCP only supports the sandboxed mode.',
     version:'1',
     schema:{input:{type:'object',properties:{asAdministrator:{type:'boolean',title:'Run as administrator',default:false}},additionalProperties:false}},
   },
   authorize: {
     type:'method', terminal:true,
     description: 'Connect this PROFILE to ChatGPT using a device code.',
-    doc: 'Open the verification URL in your browser and enter the code shown in this terminal. After sign-in, this command calls setup and status on the selected PROFILE as the current USER. The USER needs network access and permission for both methods.',
+    doc: 'Open this method in terminal mode with input {}. It also works on a stopped PROFILE. Visit the verification URL and enter the code displayed in the terminal. The calling USER needs network access and permits for authorize, setup and status. Successful sign-in replaces the saved credentials for this runner on the PROFILE. After the terminal exits successfully, call status with {} and check for configured: true.',
     version: '1',
     schema: {input:{type:'object', properties:{}, additionalProperties:false}},
   },

@@ -75,7 +75,7 @@ Each key in `run` names a complete variant with `settings` and `executors`. In a
 
 Set `model`, `effort` and `instructions` in settings for APP defaults. Each method or event handler can override individual fields. For example, a method can set `"instructions":{"select":"/prompt","from":"options"}`. An explicitly empty instructions string clears the default for that handler. The controller resolves Patterns in the context of the assignment.
 
-A persistent variant resumes its stored conversation. Call `agent.sendMessage({"input":"Summarize the latest event."})` to submit a message. It returns `{"accepted":true,"messageId":"…"}` when the controller accepts the message. Follow-ups from the same sender can steer their active turn. Other messages wait in the APP queue. The executor receives a `$.session.message` event with the caller ID in `data.sender`, the text in `data.input`, and the work item ID in the stored record's `messageId`.
+A persistent variant resumes its stored conversation. Call `agent.sendMessage({"input":"Summarize the latest event."})` to submit a message. It returns `{"accepted":true,"messageId":"ï¿½"}` when the controller accepts the message. Follow-ups from the same sender can steer their active turn. Other messages wait in the APP queue. The executor receives a `$.session.message` event with the caller ID in `data.sender`, the text in `data.input`, and the work item ID in the stored record's `messageId`.
 
 Use `agent.model.get({})` to read the selected model and reasoning effort. The persistent APP uses each manifest setting until an override is saved for that field. A `null` value means the Codex default applies or the manifest value is unavailable outside an assignment. `agent.model.list({})` lists the model IDs, display names and reasoning effort options advertised by the installed Codex CLI.
 
@@ -108,6 +108,8 @@ Enable image generation with `"imagegen":true` in persistent `settings`, or in a
 Image generation saves its output in a directory private to the executor. Shell commands can read the generated file at its original path until the executor stops. A persistent agent can copy it to an allowed workspace directory and show it in pappai chat with `![Description](/workspace/path.png)`. The viewer needs read access to that file.
 
 ## HTTP MCP
+
+On the PROFILE, open `<runner>.mcp` in `help` for the setup steps. Request `doc` and `schema` for the individual methods. Use the registered installation name as the prefix.
 
 To configure a shared server, call `codex.mcp.set({"name":"tasks","url":"https://tasks.example.org/mcp","bearerFile":"/tmp/tasks-token"})` on the PROFILE. The optional file contains one bearer token. Each call replaces the entire entry. Omitting `bearerFile` removes any previous token. `codex.mcp.get({})` lists URLs and indicates which entries have credentials. `codex.mcp.delete({"name":"tasks"})` deletes an entry. Changes apply on the next executor launch. Disable the profile to revoke access immediately.
 

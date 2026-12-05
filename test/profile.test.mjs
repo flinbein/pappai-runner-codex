@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import Ajv from 'ajv';
 import { profileMethod, profileAuthPath } from '../src/profile.mjs';
 
 test('authorize source through the active call, retain working credentials on invalid import, redact and remove', async t => {
@@ -12,6 +13,13 @@ test('authorize source through the active call, retain working credentials on in
   const cfg={profilesDir}, id=randomUUID();
   const call=(method,data={},reader)=>profileMethod(cfg,id,method,data,reader);
   const bytes=Buffer.from(JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'fixture-only'}));
+  const contract=await import('../src/profile-contract.mjs');
+  assert.equal(contract.profileDocuments?.('alternate')[''].description,'Configure the Codex connection on this PROFILE.');
+  const schemas=new Ajv();
+  const status=contract.profileMethodDocs.status.schema;
+  const list=contract.profileMethodDocs['mcp.get'].schema;
+  assert.equal(schemas.compile(status.output)(await call('status')),true);
+  assert.equal(schemas.compile(list.input)({unexpected:true}),false);
   assert.deepEqual(await call('status'),{configured:false});
   assert.deepEqual(await call('setup',{authFile:'/tmp/input'},async path=>{assert.equal(path,'/tmp/input');return bytes;}),{configured:true});
   const file=await profileAuthPath(cfg,id);
@@ -25,6 +33,7 @@ test('authorize source through the active call, retain working credentials on in
   await assert.rejects(call('setup',{authFile:'/tmp/input'},async()=>{throw Error('Permission denied');}),/denied/);
   assert.deepEqual(await readFile(file),bytes);
   await call('mcp.set',{name:'tasks',url:'https://example.org/mcp'});
+  assert.equal(schemas.compile(list.output)(await call('mcp.get')),true);
   assert.deepEqual(await call('remove'),{configured:false});
   assert.deepEqual(await call('mcp.get'),{});
   assert.deepEqual(await call('status'),{configured:false});

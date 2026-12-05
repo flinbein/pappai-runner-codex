@@ -5,7 +5,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 
 import { mcpMethod } from './http-mcp.mjs';
 import { nodeIdPattern } from './storage-keys.mjs';
-const methods = ['setup','status','remove','mcp.get','mcp.set','mcp.delete'];
+import { profileMethodDocs } from './profile-contract.mjs';
+const methods = Object.keys(profileMethodDocs);
 const maxBytes = 1024 * 1024;
 const profileOperations = new Map();
 

@@ -3,6 +3,7 @@ import { cleanupNodeData, readNodeInventory, validNodeInventory } from './node-c
 import { RunnerHost } from './host.mjs'
 import { catalogModels, prepareWorker, privateDir } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
+import { profileDocuments, profileMethodDocs } from './profile-contract.mjs'
 import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
 import { ProfileTerminals } from './profile-terminal.mjs'
 import { join } from 'node:path'
@@ -120,6 +121,7 @@ process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
 send('runnerReady',{kind:'codex',nodeCleanup:true,settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,persistentAppMethods:modelMethods,methods:runnerMethods,profileTerminalMethods,
+  profileDocuments:profileDocuments(config.runnerName),profileMethodDocs,
   appDocuments:{agent:{version:'1',description:'Methods and events for managing a Codex agent.',
     doc:'Read the features advertised by this APP to see which agent operations are available. Persistent agents also expose chat and session controls.'}},
   templates:templates.map(t=>({...t,readManifest:true}))})
