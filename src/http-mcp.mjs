@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
-import { profileDirectory } from './profile.mjs';
+import { profileDirectory, withProfileLock } from './profile.mjs';
+import { beginOAuth, completeOAuth, findOAuthAttempt, oauthConfig, refreshOAuth } from './mcp-oauth.mjs';
 import { checkMcp } from './mcp-check.mjs';
 
 const denied = {configToml:'', requirementsToml:'[mcp_servers]\n'};
@@ -55,13 +56,17 @@ function definition(data) {
     const env = dictionary(data.env,/^[A-Za-z_][A-Za-z0-9_]*$/,(key,value)=>!key.startsWith('PAPPAI_') && !value.includes('\0'));
     return {transport:'stdio',command:absolute(data.command),args,env,...(data.cwd === undefined ? {} : {cwd:absolute(data.cwd)}),...timeouts};
   }
-  keys(data,[...shared,'url','http_headers']);
+  keys(data,[...shared,'url','http_headers','oauth']);
   if (data.transport !== undefined && data.transport !== 'http') throw Error('Unsupported MCP transport');
   const headers = dictionary(data.http_headers,/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/,(key,value)=>
     !/[\x00-\x1f\x7f-\uffff]/.test(value) && !['host','connection','content-length','transfer-encoding','accept','content-type','mcp-session-id','mcp-protocol-version'].includes(key.toLowerCase()));
   if (new Set(Object.keys(headers).map(key=>key.toLowerCase())).size !== Object.keys(headers).length)
     throw Error('Duplicate MCP header');
-  return {transport:'http',url:endpoint(data.url),http_headers:headers,...timeouts};
+  const oauth = data.oauth === undefined ? undefined : oauthConfig(data.oauth);
+  if (oauth && Object.keys(headers).some(key=>key.toLowerCase()==='authorization'))
+    throw Error('OAuth and a static Authorization header cannot be combined');
+  return {transport:'http',url:endpoint(data.url),http_headers:headers,...timeouts,
+    ...(oauth && {oauth,revision:randomUUID()})};
 }
 
 async function serverDir(config,id,create) {
@@ -94,7 +99,79 @@ async function save(directory,name,entry) {
     await rename(temp,join(directory,name+'.json'));
   } finally { await rm(temp,{force:true}); }
 }
+function authRequired() {
+  return Object.assign(Error('MCP OAuth authorization required'),{auth:true});
+}
+
+function authorized(grant) {
+  return !!grant && (grant.expires===null || grant.expires>Date.now() || !!grant.refresh);
+}
+
+async function currentOAuthHeaders(directory,name,entry,signal) {
+  let grant = entry.oauthGrant;
+  if (!authorized(grant)) throw authRequired();
+  signal?.throwIfAborted();
+  if (grant.refresh && grant.expires!==null && grant.expires<=Date.now()+15000) {
+    try { grant=await refreshOAuth(grant); }
+    catch (error) {
+      if (!error.invalidGrant) throw error;
+      await save(directory,name,{...entry,oauthGrant:undefined});
+      throw authRequired();
+    }
+    await save(directory,name,{...entry,oauthGrant:grant});
+  }
+  signal?.throwIfAborted();
+  return {...entry.http_headers,Authorization:'Bearer '+grant.access};
+}
+
+function oauthAccess(config,id,name,revision) {
+  return signal=>withProfileLock(config,id,async()=>{
+    signal?.throwIfAborted();
+    let directory, entry;
+    try {
+      directory=await serverDir(config,id,false);
+      entry=await stored(directory,name);
+    } catch (error) {
+      if (error.code==='ENOENT') throw authRequired();
+      throw error;
+    }
+    if (entry.revision!==revision) throw authRequired();
+    return currentOAuthHeaders(directory,name,entry,signal);
+  });
+}
+
+async function oauthMethod(config,id,method,data,context) {
+  const completing = method==='mcp.authorize.complete';
+  keys(data,completing ? ['redirect_url'] : ['name']);
+  const directory = await serverDir(config,id,false);
+  const exchange = completing ? findOAuthAttempt(data.redirect_url,id,context?.caller) : undefined;
+  const name = validName(exchange?.attempt.binding.name ?? data.name);
+  const entry = await stored(directory,name);
+  if (!entry.oauth) throw Error('OAuth is not configured for this MCP server');
+  if (method==='mcp.authorize.status') return {authorized:authorized(entry.oauthGrant)};
+  if (method==='mcp.authorize.disconnect') {
+    await save(directory,name,{...entry,revision:randomUUID(),oauthGrant:undefined,status:'untested'});
+    return {authorized:false};
+  }
+  if (!context?.policy?.network || typeof context.caller !== 'string')
+    throw Error('Profile MCP network access denied');
+  const signal=context.signal;
+  if (completing) {
+    if (entry.revision!==exchange.attempt.binding.revision) throw Error('OAuth authorization attempt unavailable');
+    const grant=await completeOAuth(exchange,signal);
+    signal?.throwIfAborted();
+    await save(directory,name,{...entry,oauthGrant:grant,status:'untested'});
+    return {name,authorized:true};
+  }
+  const {result,registration}=await beginOAuth(entry,{profile:id,name,revision:entry.revision,caller:context.caller},signal);
+  signal?.throwIfAborted();
+  if (!entry.oauth.client_id) await save(directory,name,{...entry,oauthRegistration:registration});
+  return result;
+}
+
 export async function mcpMethod(config,id,method,data={},context) {
+  if (['mcp.authorize','mcp.authorize.complete','mcp.authorize.status','mcp.authorize.disconnect'].includes(method))
+    return oauthMethod(config,id,method,data,context);
   if (method === 'mcp.list') {
     keys(data,[]);
     let directory;
@@ -122,8 +199,13 @@ export async function mcpMethod(config,id,method,data={},context) {
     if (!context?.policy) throw Error('MCP test policy unavailable');
     const directory = await serverDir(config,id,false);
     const entry = await stored(directory,name);
-    const result = await checkMcp(entry,context);
-    if (!context.signal?.aborted) await save(directory,name,{...entry,status:result.ok ? 'ok' : 'error'});
+    const checked = entry.oauth ? {...entry,oauthHeaders:context.policy.network
+      ? signal=>currentOAuthHeaders(directory,name,entry,signal) : undefined} : entry;
+    const result = await checkMcp(checked,context);
+    if (!context.signal?.aborted) {
+      const current = entry.oauth ? await stored(directory,name) : entry;
+      await save(directory,name,{...current,status:result.ok ? 'ok' : 'error'});
+    }
     return result;
   }
   if (method !== 'mcp.set') throw Error('Unknown MCP operation');
@@ -156,7 +238,13 @@ export function httpConfig(entries) {
 }
 export async function selectProfileMcp(config,id,names) {
   if (!Array.isArray(names) || names.length > 64 || new Set(names).size !== names.length) throw Error('Invalid MCP profile selection');
-  return new Map(await Promise.all(names.map(async name=>[validName(name),await readMcp(config,id,name)])));
+  return new Map(await Promise.all(names.map(async name=>{
+    validName(name);
+    const entry = await readMcp(config,id,name);
+    if (!entry.oauth) return [name,entry];
+    const {transport,url,startup_timeout_sec,tool_timeout_sec,revision} = entry;
+    return [name,{transport,url,startup_timeout_sec,tool_timeout_sec,oauthHeaders:oauthAccess(config,id,name,revision)}];
+  })));
 }
 export async function resolveHttpMcp(config,job,resolveShared) {
   const mcp = job.settings?.mcp;
@@ -176,8 +264,10 @@ export async function resolveHttpMcp(config,job,resolveShared) {
   const shared = new Map();
   for (const [name,entry] of selected) {
     if (entries.has(name)) throw Error('Duplicate MCP server name');
-    if (entry.transport === 'http' && appNetwork && job.profileMcpNetwork === true)
-      (resolveShared ? shared : entries).set(name,entry);
+    if (entry.transport === 'http' && appNetwork && job.profileMcpNetwork === true) {
+      if (resolveShared) shared.set(name,entry);
+      else if (!entry.oauthHeaders) entries.set(name,entry);
+    }
     if (entry.transport === 'stdio' && resolveShared && job.profileMcpPolicy) shared.set(name,entry);
   }
   const http = httpConfig(entries);

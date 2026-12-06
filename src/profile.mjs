@@ -8,6 +8,7 @@ import { spawnMcp } from './mcp-broker.mjs';
 import { nodeIdPattern } from './storage-keys.mjs';
 import { profileMethodDocs } from './profile-contract.mjs';
 const methods = Object.keys(profileMethodDocs);
+const mcpNetworkMethods = new Set(['mcp.test','mcp.authorize','mcp.authorize.complete']);
 const maxBytes = 1024 * 1024;
 const profileOperations = new Map();
 
@@ -124,10 +125,10 @@ export function attachProfileMethods(config,profiles=[]) {
     }
     if (msg?.type==='profileCancel') { checks.get(msg.id)?.abort(); return; }
     if (msg?.type!=='profileCall' || !methods.includes(msg.method)) return;
-    const check=msg.method==='mcp.test' ? new AbortController() : undefined;
+    const check=mcpNetworkMethods.has(msg.method) ? new AbortController() : undefined;
     if (check) checks.set(msg.id,check);
     const operation=profileMethod(config,msg.profileId,msg.method,msg.data,path=>read(msg.id,path),
-      check && {signal:check.signal,policy:msg.policy,launch:spawnMcp});
+      {caller:msg.caller,signal:check?.signal,policy:msg.policy,launch:spawnMcp});
     operation.then(async result=>{
       if (['mcp.set','mcp.delete','remove'].includes(msg.method)) await publish(msg.profileId);
       send('profileReply',{id:msg.id,result});
