@@ -85,7 +85,7 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',settingsSchema,runConfigurationSchema,persistentFeatures,methods:runnerMethods,profileTerminalMethods,
+send('runnerReady',{kind:'codex',profileMcp:true,settingsSchema,runConfigurationSchema,persistentFeatures,methods:runnerMethods,profileTerminalMethods,
   profileDocuments:profileDocuments(config.runnerName),profileMethodDocs,
   templates:templates.map(t=>({...t,readManifest:true}))})
 attachProfileMethods(config)

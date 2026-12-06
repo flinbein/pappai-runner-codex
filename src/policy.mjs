@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { AppServer } from './client.mjs';
-import { resolveHttpMcp } from './http-mcp.mjs';
+import { httpConfig, resolveHttpMcp } from './http-mcp.mjs';
+import { mcpClient, openMcpBroker, openAppHttpProxy, stdioConfig } from './mcp-broker.mjs';
 import { sessionAuth } from './session-auth.mjs';
 
 const cliPath = '/opt/codex/bin/codex';
@@ -91,12 +92,18 @@ async function namespace(config, state, profileOwner, mcp) {
   const root = await privateDir(config.stateDir);
   const toml = configToml(config.modelBaseUrl, codeModeHost !== null, config.appTools);
   const run = await mkdtemp(join(root, 'run-'));
-  const cleanup = () => rm(run, { recursive: true, force: true });
+  let closeMcp;
+  const cleanup = async () => {
+    try { await closeMcp?.(); }
+    finally { await rm(run, {recursive:true,force:true}); }
+  };
   try {
+    const managed = typeof mcp === 'function' ? await mcp(run) : mcp;
+    closeMcp = managed?.close;
     const configFile = join(run, 'config.toml');
     const requirements = join(run, 'requirements.toml');
-    await writeFile(configFile, toml + (mcp?.configToml ?? ''), { mode: 0o600, flag: 'wx' });
-    await writeFile(requirements, mcp?.requirementsToml ?? '[mcp_servers]\n', { mode: 0o600, flag: 'wx' });
+    await writeFile(configFile, toml + (managed?.configToml ?? ''), { mode: 0o600, flag: 'wx' });
+    await writeFile(requirements, managed?.requirementsToml ?? '[mcp_servers]\n', { mode: 0o600, flag: 'wx' });
 
     // This root has no shell, package manager, project checkout or system Codex settings.
     // The shared network is the app-server's service channel. Model tools run with a
@@ -106,6 +113,10 @@ async function namespace(config, state, profileOwner, mcp) {
       '--dir', work, '--tmpfs', '/state', '--dir', home, '--dir', '/state/home', '--ro-bind', binary, cliPath,
       '--ro-bind', bwrap, '/opt/codex/bin/bwrap'];
     if (codeModeHost) args.push('--ro-bind', codeModeHost, '/opt/codex/bin/codex-code-mode-host');
+    if (managed?.mountStdio) args.push('--ro-bind', '/usr/local/bin/node', '/usr/local/bin/node',
+      '--ro-bind', '/lib', '/lib', '--ro-bind', '/usr/lib', '/usr/lib',
+      '--ro-bind', mcpClient, '/opt/codex/mcp-client.mjs',
+      '--ro-bind', managed.socket, '/run/pappai/mcp.sock');
     if (profileOwner) args.push('--bind', dirname(profileOwner.authPath), home);
     args.push('--ro-bind', configFile, home + '/config.toml', '--ro-bind', requirements, '/etc/codex/requirements.toml');
     for (const path of ['/etc/resolv.conf','/etc/hosts','/etc/ssl/certs/ca-certificates.crt']) {
@@ -180,7 +191,28 @@ export async function prepareWorker(config, job) {
   if (!job.profileId || typeof job.appId !== 'string' || !job.appId ||
       !['oneShot','persistent'].includes(job.mode)) throw new Error('Invalid Codex worker assignment');
   const auth = await sessionAuth(config, job.profileId, rotateProfile);
-  const key = createHash('sha256').update(job.appId).digest('hex');
-  const state = job.mode === 'persistent' ? join(config.stateDir, key) : null;
-  return {...await namespace(config, state, null, await resolveHttpMcp(config,job)), sessionAuth:auth};
+  const state = job.mode === 'persistent' ? join(config.stateDir, createHash('sha256').update(job.appId).digest('hex')) : null;
+  return {...await namespace(config, state, null, run=>resolveHttpMcp(config,job,async entries=>{
+    const socketDir=await mkdtemp(join(await privateDir('/run/pappai/private/mcp'),'worker-'));
+    const socket=join(socketDir,'mcp.sock');
+    const stdio=new Map([...entries].filter(([,entry])=>entry.transport==='stdio'));
+    const http=new Map([...entries].filter(([,entry])=>entry.transport==='http'));
+    let closeBroker,proxy;
+    const close=async()=>{
+      await Promise.all([closeBroker?.(),proxy?.close()]);
+      await rm(socketDir,{recursive:true,force:true});
+    };
+    try {
+      closeBroker=await openMcpBroker(socket,entries,{network:job.profileMcpNetwork===true,...job.profileMcpPolicy,cwd:job.settings.cwd});
+      if (http.size) proxy=await openAppHttpProxy(socket,http);
+      const connections=proxy ? httpConfig(proxy.entries) : {configToml:'',requirementsToml:''};
+      const commands=stdioConfig(stdio,'/opt/codex/mcp-client.mjs','/run/pappai/mcp.sock');
+      return {configToml:connections.configToml+commands.configToml,
+        requirementsToml:connections.requirementsToml+commands.requirementsToml,
+        socket,mountStdio:stdio.size>0,close};
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  })), sessionAuth:auth};
 }

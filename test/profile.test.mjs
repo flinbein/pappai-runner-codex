@@ -17,7 +17,7 @@ test('authorize source through the active call, retain working credentials on in
   assert.equal(contract.profileDocuments?.('alternate')[''].description,'Configure the Codex connection on this PROFILE.');
   const schemas=new Ajv();
   const status=contract.profileMethodDocs.status.schema;
-  const list=contract.profileMethodDocs['mcp.get'].schema;
+  const list=contract.profileMethodDocs['mcp.list'].schema;
   assert.equal(schemas.compile(status.output)(await call('status')),true);
   assert.equal(schemas.compile(list.input)({unexpected:true}),false);
   assert.deepEqual(await call('status'),{configured:false});
@@ -33,9 +33,9 @@ test('authorize source through the active call, retain working credentials on in
   await assert.rejects(call('setup',{authFile:'/tmp/input'},async()=>{throw Error('Permission denied');}),/denied/);
   assert.deepEqual(await readFile(file),bytes);
   await call('mcp.set',{name:'tasks',url:'https://example.org/mcp'});
-  assert.equal(schemas.compile(list.output)(await call('mcp.get')),true);
+  assert.equal(schemas.compile(list.output)(await call('mcp.list')),true);
   assert.deepEqual(await call('remove'),{configured:false});
-  assert.deepEqual(await call('mcp.get'),{});
+  assert.deepEqual(await call('mcp.list'),{});
   assert.deepEqual(await call('status'),{configured:false});
   assert.deepEqual(await profileMethod(alias,id,'status',{}),{configured:true});
   await assert.rejects(profileAuthPath(cfg,'../../outside'));
