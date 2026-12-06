@@ -20,6 +20,30 @@ function pick(headers,fields) {
   return Object.fromEntries(fields.filter(key=>headers[key] !== undefined).map(key=>[key,headers[key]]));
 }
 
+function forwardHttp(incoming,outgoing,destination,headers,signal) {
+  const url = new URL(destination);
+  const send = url.protocol === 'https:' ? secureRequest : request;
+  const upstream = send(url,{method:incoming.method,headers:{
+    ...headers,...pick(incoming.headers,transportHeaders),
+  },signal},reply=>{
+    // The client must never reuse configured headers at a redirect destination.
+    if (reply.statusCode >= 300 && reply.statusCode < 400) {
+      reply.destroy(); outgoing.writeHead(502).end(); return;
+    }
+    outgoing.writeHead(reply.statusCode,pick(reply.headers,responseHeaders)).flushHeaders();
+    reply.on('error',()=>outgoing.destroy());
+    outgoing.on('close',()=>reply.destroy());
+    reply.pipe(outgoing);
+  });
+  outgoing.on('close',()=>upstream.destroy());
+  upstream.on('error',()=>{
+    if (!outgoing.headersSent) outgoing.writeHead(502).end();
+    else outgoing.destroy();
+  });
+  incoming.on('error',()=>upstream.destroy());
+  incoming.pipe(upstream);
+}
+
 export async function openMcpBroker(path,entries,policy,signal) {
   const life = new AbortController();
   const sockets = new Set(), children = new Set(), exchanges = new Set();
@@ -28,27 +52,18 @@ export async function openMcpBroker(path,entries,policy,signal) {
     const entry = entries.get(name);
     if (!entry || entry.transport !== 'http' || !policy.network ||
         !['GET','POST','DELETE'].includes(incoming.method)) { outgoing.writeHead(404).end(); return; }
-    const url = new URL(entry.url);
-    const send = url.protocol === 'https:' ? secureRequest : request;
-    const upstream = send(url,{method:incoming.method,headers:{
-      ...entry.http_headers,...pick(incoming.headers,transportHeaders),
-    },signal:life.signal},reply=>{
-      // The client must never reuse configured headers at a redirect destination.
-      if (reply.statusCode >= 300 && reply.statusCode < 400) {
-        reply.destroy(); outgoing.writeHead(502).end(); return;
-      }
-      outgoing.writeHead(reply.statusCode,pick(reply.headers,responseHeaders)).flushHeaders();
-      reply.on('error',()=>outgoing.destroy());
-      outgoing.on('close',()=>reply.destroy());
-      reply.pipe(outgoing);
+    if (!entry.oauthHeaders) {
+      forwardHttp(incoming,outgoing,entry.url,entry.http_headers,life.signal);
+      return;
+    }
+    const closing = new AbortController();
+    const active = AbortSignal.any([life.signal,closing.signal]);
+    outgoing.once('close',()=>closing.abort());
+    void entry.oauthHeaders(active).then(headers=>{
+      if (!active.aborted) forwardHttp(incoming,outgoing,entry.url,headers,active);
+    }).catch(error=>{
+      if (!active.aborted) outgoing.writeHead(error.auth ? 401 : 502).end();
     });
-    outgoing.on('close',()=>upstream.destroy());
-    upstream.on('error',()=>{
-      if (!outgoing.headersSent) outgoing.writeHead(502).end();
-      else outgoing.destroy();
-    });
-    incoming.on('error',()=>upstream.destroy());
-    incoming.pipe(upstream);
   });
   server.on('connection',socket=>{
     sockets.add(socket);

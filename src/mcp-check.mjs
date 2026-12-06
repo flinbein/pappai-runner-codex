@@ -56,9 +56,10 @@ async function httpResult(reply,id) {
   throw Error('Missing MCP response');
 }
 function httpTransport(entry,signal,caller) {
-  let session, version;
+  let session, version, authorizedHeaders;
   async function send(message) {
-    const headers = new Headers(entry.http_headers);
+    authorizedHeaders ??= entry.oauthHeaders ? await entry.oauthHeaders(signal) : entry.http_headers;
+    const headers = new Headers(authorizedHeaders);
     headers.set('content-type','application/json');
     headers.set('accept','application/json, text/event-stream');
     if (session) headers.set('mcp-session-id',session);
@@ -80,7 +81,7 @@ function httpTransport(entry,signal,caller) {
   }
   async function close() {
     if (!session || caller?.aborted) return;
-    const headers = new Headers(entry.http_headers);
+    const headers = new Headers(authorizedHeaders);
     headers.set('mcp-session-id',session);
     if (version) headers.set('mcp-protocol-version',version);
     try {
