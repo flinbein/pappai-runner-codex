@@ -203,7 +203,10 @@ export async function prepareWorker(config, job) {
       await rm(socketDir,{recursive:true,force:true});
     };
     try {
-      closeBroker=await openMcpBroker(socket,entries,{network:job.profileMcpNetwork===true,...job.profileMcpPolicy,cwd:job.settings.cwd});
+      const handler=job.method ? job.settings.methods?.[job.method] : job.settings.events;
+      closeBroker=await openMcpBroker(socket,entries,{
+        network:job.profileMcpNetwork===true,...job.profileMcpPolicy,cwd:handler?.cwd ?? job.settings.cwd,
+      });
       if (http.size) proxy=await openAppHttpProxy(socket,http);
       const connections=proxy ? httpConfig(proxy.entries) : {configToml:'',requirementsToml:''};
       const commands=stdioConfig(stdio,'/opt/codex/mcp-client.mjs','/run/pappai/mcp.sock');
