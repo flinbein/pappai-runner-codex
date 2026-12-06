@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import { mcpMethod } from './http-mcp.mjs';
@@ -24,14 +24,18 @@ export function withProfileLock(config, id, work) {
   return operation;
 }
 
-async function directory(config, id, create) {
+async function profilesRoot(config, create) {
   const root = config.profilesDir ?? process.env.PAPPAI_PROFILES_DIR ?? '/run/pappai/private/profiles';
   if (typeof root !== 'string' || !isAbsolute(root) || root !== resolve(root)) throw Error('Invalid profiles directory');
   if (process.platform === 'linux' && !root.startsWith('/run/pappai/private/')) throw Error('Profiles must use the private mount');
-  if (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw Error('Invalid profile ID');
   if (create) await mkdir(root,{recursive:true,mode:0o700});
   if (await realpath(root) !== root) throw Error('Invalid profiles directory');
-  let dir = root;
+  return root;
+}
+
+async function directory(config, id, create) {
+  if (typeof id !== 'string' || !nodeIdPattern.test(id)) throw Error('Invalid profile ID');
+  let dir = await profilesRoot(config,create);
   const name = config.runnerName ?? 'codex';
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name)) throw Error('Invalid runner name');
   for (const part of [id,name]) {
@@ -98,7 +102,7 @@ async function runProfileMethod(config, id, method, data, reader, context) {
   return {configured:true};
 }
 
-export function attachProfileMethods(config,profiles=[]) {
+export function attachProfileMethods(config,profiles) {
   const requests=new Map(), checks=new Map();
   const send=(type,payload)=>{ if (process.connected) process.send({type,payload},()=>{}); };
   async function publish(id) {
@@ -138,5 +142,8 @@ export function attachProfileMethods(config,profiles=[]) {
     }).finally(()=>checks.delete(msg.id));
   });
   send('profileMethods',{methods});
-  for (const id of profiles) void publish(id).catch(()=>{});
+  const inventory = profiles ? Promise.resolve(profiles) : profilesRoot(config,false)
+    .then(root=>readdir(root,{withFileTypes:true}))
+    .then(entries=>entries.filter(entry=>entry.isDirectory() && nodeIdPattern.test(entry.name)).map(entry=>entry.name));
+  void inventory.then(ids=>Promise.allSettled(ids.map(publish))).catch(()=>{});
 }
