@@ -64,8 +64,8 @@ export class ProfileTerminals {
         if (pappai) rules.push('[mcp_servers.pappai.identity.command]','executable="/usr/local/bin/pappai"',
           'args=[{match="exact",value="mcp"}]');
         for (const [name,value] of selected) if (value.transport==='http') rules.push(
-          '[mcp_servers.'+name+'.identity.url]','match="regex"',
-          'value='+JSON.stringify('http://127\\.0\\.0\\.1:[0-9]+/mcp/[a-f0-9]{64}/'+name));
+          '[mcp_servers.'+name+'.identity]',
+          'url={match="regex",expression='+JSON.stringify('http://127\\.0\\.0\\.1:[0-9]+/mcp/[a-f0-9]{64}/'+name)+'}');
         await writeFile(mcpRequirements,rules.join('\n')+'\n',{mode:0o600,flag:'wx'});
       }
       stop.signal.throwIfAborted();

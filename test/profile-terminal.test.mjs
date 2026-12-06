@@ -54,7 +54,9 @@ test('PROFILE terminal sessions pin their own socket and release pending and act
     assert.doesNotMatch(JSON.stringify(plan.mcp),/fixture-secret|example\.test|\/usr\/bin\/tool/);
     assert.ok((await lstat(plan.mcp.socket)).isSocket());
     const requirements=await readFile(plan.mcp.requirements,'utf8');
-    assert.match(requirements,/mcp_servers\.web\.identity\.url/);
+    assert.ok(requirements.includes(
+      '[mcp_servers.web.identity]\nurl={match="regex",expression=' +
+      JSON.stringify('http://127\\.0\\.0\\.1:[0-9]+/mcp/[a-f0-9]{64}/web') + '}\n'));
     assert.match(requirements,/mcp_servers\.tool\.identity\.command/);
     assert.doesNotMatch(requirements,/mcp_servers\.pappai/);
     await sessions.close();
