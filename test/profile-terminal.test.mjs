@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { profileMethod } from '../src/profile.mjs';
@@ -43,7 +43,22 @@ test('PROFILE terminal sessions pin their own socket and release pending and act
     wait.resolve(binary);
     await Promise.all([failed,close]);
     await assert.rejects(lstat(join('/run/pappai/private/terminals',pending.session)),{code:'ENOENT'});
+    const managed={...first,session:randomUUID()};
+    await profileMethod(config,first.node,'mcp.set',{name:'web',url:'https://example.test/mcp',
+      http_headers:{Authorization:'Bearer fixture-secret'}});
+    await profileMethod(config,first.node,'mcp.set',{name:'tool',transport:'stdio',command:'/usr/bin/tool',env:{PRIVATE:'fixture'}});
+    await assert.rejects(sessions.prepare({...managed,mcp:{web:true},mcpPolicy:{network:false}}),/network access denied/);
+    const plan=await sessions.prepare({...managed,mcp:{pappai:false,web:true,tool:true},mcpPolicy:{network:true}});
+    assert.deepEqual(plan.mcp.servers.map(({name,transport})=>[name,transport]),[['web','http'],['tool','stdio']]);
+    assert.equal(plan.mcp.pappai,false);
+    assert.doesNotMatch(JSON.stringify(plan.mcp),/fixture-secret|example\.test|\/usr\/bin\/tool/);
+    assert.ok((await lstat(plan.mcp.socket)).isSocket());
+    const requirements=await readFile(plan.mcp.requirements,'utf8');
+    assert.match(requirements,/mcp_servers\.web\.identity\.url/);
+    assert.match(requirements,/mcp_servers\.tool\.identity\.command/);
+    assert.doesNotMatch(requirements,/mcp_servers\.pappai/);
     await sessions.close();
+    await assert.rejects(lstat(plan.mcp.socket),{code:'ENOENT'});
     await assert.rejects(lstat(b.socket),{code:'ENOENT'});
     await assert.rejects(sessions.prepare(second),/Invalid/);
   });

@@ -46,7 +46,7 @@ test('real app-server enforces per-worker HTTP MCP selection and uses only the s
   const bearer=randomUUID();
   const shared=await endpoint('shared',bearer), local=await endpoint('local');
   t.after(shared.close); t.after(local.close);
-  await profileMethod(config,profileId,'mcp.set',{name:'shared',url:shared.url,bearerFile:'/tmp/test-token'},async()=>Buffer.from(bearer));
+  await profileMethod(config,profileId,'mcp.set',{name:'shared',url:shared.url,http_headers:{Authorization:'Bearer '+bearer}});
   for (const [network,profileMcpNetwork] of [[true,true],[true,false],[false,true],[false,false]]) {
     shared.requests.length=0; local.requests.length=0;
     const localName = profileMcpNetwork ? 'local' : 'shared';

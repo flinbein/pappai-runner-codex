@@ -4,6 +4,7 @@ import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import { mcpMethod } from './http-mcp.mjs';
+import { spawnMcp } from './mcp-broker.mjs';
 import { nodeIdPattern } from './storage-keys.mjs';
 import { profileMethodDocs } from './profile-contract.mjs';
 const methods = Object.keys(profileMethodDocs);
@@ -64,12 +65,13 @@ function validateCredentials(bytes) {
       nonempty(auth.tokens?.refresh_token)))) throw Error('Invalid Codex credentials');
 }
 
-export function profileMethod(config, id, method, data, reader) {
-  return withProfileLock(config, id, () => runProfileMethod(config,id,method,data,reader));
+export function profileMethod(config, id, method, data, reader, context) {
+  return withProfileLock(config, id, () => runProfileMethod(config,id,method,data,reader,context));
 }
 
-async function runProfileMethod(config, id, method, data, reader) {
-  if (method.startsWith('mcp.')) return mcpMethod(config,id,method,data,reader);
+async function runProfileMethod(config, id, method, data, reader, context) {
+  context?.signal?.throwIfAborted();
+  if (method.startsWith('mcp.')) return mcpMethod(config,id,method,data,context);
   if (method==='status') {
     try { await profileAuthPath(config,id); return {configured:true}; }
     catch (e) { if (e.code==='ENOENT') return {configured:false}; throw e; }
@@ -99,9 +101,13 @@ async function runProfileMethod(config, id, method, data, reader) {
   return {configured:true};
 }
 
-export function attachProfileMethods(config) {
-  const requests=new Map();
+export function attachProfileMethods(config,profiles=[]) {
+  const requests=new Map(), checks=new Map();
   const send=(type,payload)=>{ if (process.connected) process.send({type,payload},()=>{}); };
+  async function publish(id) {
+    const list=await profileMethod(config,id,'mcp.list',{});
+    send('profileMcpCatalog',{node:id,names:Object.keys(list).filter(name=>name!=='pappai')});
+  }
   function read(id,path) {
     const requestId=randomUUID();
     return new Promise((resolve,reject)=>{
@@ -120,12 +126,20 @@ export function attachProfileMethods(config) {
       if (msg.error) req.reject(Error('Access denied or file unavailable'));
       else req.resolve(Buffer.from(msg.content,'base64'));
     }
+    if (msg?.type==='profileCancel') { checks.get(msg.id)?.abort(); return; }
     if (msg?.type!=='profileCall' || !methods.includes(msg.method)) return;
-    const operation=profileMethod(config,msg.profileId,msg.method,msg.data,path=>read(msg.id,path));
-    operation.then(result=>send('profileReply',{id:msg.id,result}),err=>{
+    const check=msg.method==='mcp.test' ? new AbortController() : undefined;
+    if (check) checks.set(msg.id,check);
+    const operation=profileMethod(config,msg.profileId,msg.method,msg.data,path=>read(msg.id,path),
+      check && {signal:check.signal,policy:msg.policy,launch:spawnMcp});
+    operation.then(async result=>{
+      if (['mcp.set','mcp.delete','remove'].includes(msg.method)) await publish(msg.profileId);
+      send('profileReply',{id:msg.id,result});
+    }).catch(err=>{
       const message = err.code ? 'Profile storage unavailable' : err.message;
       send('profileReply',{id:msg.id,error:message});
-    });
+    }).finally(()=>checks.delete(msg.id));
   });
   send('profileMethods',{methods});
+  for (const id of profiles) void publish(id).catch(()=>{});
 }

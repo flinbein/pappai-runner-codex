@@ -154,11 +154,11 @@ export class AppServer {
     if (!this.#failure && !this.#closing) this.#send({id,...response})
   }
 
-  async rpc(method,params) {
+  async rpc(method,params,timeout=rpcTimeout) {
     const id = ++this.#serial
     const pending = Promise.withResolvers()
     this.#requests.set(id,{...pending,method})
-    const timer = setTimeout(() => pending.reject(Error('Codex did not acknowledge ' + method)),rpcTimeout)
+    const timer = setTimeout(() => pending.reject(Error('Codex did not acknowledge ' + method)),timeout)
     try {
       this.#send({id,method,params})
       return await pending.promise

@@ -4,7 +4,7 @@ export const profileTerminalMethods = {
   terminal: {
     type:'method', terminal:true,
     description:'Open an interactive Codex terminal using this PROFILE.',
-    doc:'Use the panel, pappai cli, or pappai_stream_open in terminal mode with input {}. This opens a sandboxed terminal as the calling USER, who needs the method permit and must be in scope of an enabled, authorized PROFILE. The shell and local pappai MCP use that USER’s permissions. For full container access in /workspace, set asAdministrator to true and launch from the panel or administrative CLI with unrestricted administrator permissions. MCP only supports the sandboxed mode.',
+    doc:'Use the panel, pappai cli, or pappai_stream_open in terminal mode with input {}. This opens a sandboxed terminal as the calling USER, who needs the method permit and must be in scope of an enabled, authorized PROFILE. The shell and local pappai MCP use that USER’s permissions. For full container access in /workspace, set asAdministrator to true and launch from the panel or administrative CLI with unrestricted administrator permissions. MCP only supports the sandboxed mode. Select PROFILE MCP servers by name in input.mcp, for example {"mcp":{"tasks":true}}. The built-in pappai bridge defaults to enabled and can be disabled with pappai:false.',
     version:'1',
     schema:{input:{type:'object',properties:{asAdministrator:{type:'boolean',title:'Run as administrator',default:false}},additionalProperties:false}},
   },

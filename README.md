@@ -111,7 +111,9 @@ Image generation saves its output in a directory private to the executor. Shell 
 
 On the PROFILE, open `<runner>.mcp` in `help` for the setup steps. Request `doc` and `schema` for the individual methods. Use the registered installation name as the prefix.
 
-To configure a shared server, call `codex.mcp.set({"name":"tasks","url":"https://tasks.example.org/mcp","bearerFile":"/tmp/tasks-token"})` on the PROFILE. The optional file contains one bearer token. Each call replaces the entire entry. Omitting `bearerFile` removes any previous token. `codex.mcp.get({})` lists URLs and indicates which entries have credentials. `codex.mcp.delete({"name":"tasks"})` deletes an entry. Changes apply on the next executor launch. Disable the profile to revoke access immediately.
+For HTTP, call `codex.mcp.set({"name":"tasks","url":"https://tasks.example.org/mcp","http_headers":{"Authorization":"Bearer TOKEN"}})` on the PROFILE. For stdio, call `codex.mcp.set({"name":"local-tools","transport":"stdio","command":"/workspace/tools/mcp-server","args":[]})`. A stdio server runs in a separate pappai sandbox under the combined permissions of the consumer and the PROFILE. Optional settings include `cwd`, explicit `env` for stdio, and startup and tool timeouts for both transports.
+
+Each call replaces the entry. `codex.mcp.list({})` maps server names to their last explicit test status, without disclosing configuration. `codex.mcp.test({"name":"tasks"})` checks initialization and tool discovery with the caller’s permissions intersected with the PROFILE’s. `codex.mcp.delete({"name":"tasks"})` removes an entry. Edits and deletions apply to new sessions and workers. Disable the profile to revoke access for active consumers.
 
 In the APP's `run.settings`, select shared servers by name under `mcp.profile`, and declare APP-owned HTTP endpoints under `mcp.servers`. This example selects the PROFILE's authenticated task service and an APP-local calendar endpoint that accepts unauthenticated requests.
 
@@ -131,7 +133,7 @@ In the APP's `run.settings`, select shared servers by name under `mcp.profile`, 
 
 The runner omits denied endpoints and their credentials before Codex initializes. Servers enabled together must have distinct names. A suppressed PROFILE entry never supplies credentials to an APP endpoint, even when their names match. Controllers that omit the `profileMcpNetwork` grant can still supply APP endpoints subject to the network permission they dispatch. Upgrade the controller and runner together for the full permission model.
 
-External endpoints require HTTPS. Loopback tests may use HTTP on `127.0.0.1` or `[::1]`. URLs cannot include credentials, a query, or a fragment. The runner supports HTTP endpoints only. MCP OAuth login, stdio commands, and raw Codex configuration for managed servers are unsupported. [MCP design and protocol probes](https://github.com/flinbein/pappai/blob/master/docs/dev/runners/mcp.md)
+External endpoints require HTTPS. Loopback tests may use HTTP on `127.0.0.1` or `[::1]`. URLs cannot include credentials, a query, or a fragment. PROFILE MCP supports Streamable HTTP and sandboxed stdio. APP-owned entries currently support HTTP URLs. Configure shared entries through PROFILE methods. [MCP design and protocol probes](https://github.com/flinbein/pappai/blob/master/docs/dev/runners/mcp.md)
 
 ## Development and publishing
 

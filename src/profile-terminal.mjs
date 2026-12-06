@@ -1,9 +1,11 @@
-import { lstat, mkdir, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rotateProfile, trustedDistribution } from './policy.mjs';
 import { sessionAuth } from './session-auth.mjs';
 import { openModelGateway } from './terminal-gateway.mjs';
+import { selectProfileMcp } from './http-mcp.mjs';
+import { mcpClient, openMcpBroker, stdioConfig } from './mcp-broker.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const root = '/run/pappai/private/terminals';
@@ -19,17 +21,17 @@ export class ProfileTerminals {
   }
 
   async prepare(data) {
-    if (this.#closing || !data || Object.keys(data).length !== 4 ||
+    if (this.#closing || !data || Object.keys(data).some(key=>!['node','user','session','admin','mcp','mcpPolicy'].includes(key)) ||
         ![data.node,data.user,data.session].every(id => typeof id === 'string' && uuid.test(id)) ||
         typeof data.admin !== 'boolean' || this.#sessions.has(data.session)) throw Error('Invalid PROFILE terminal session');
     const stop = new AbortController();
     const entry = {stop};
     this.#sessions.set(data.session,entry);
     const dir = join(root,data.session), socket = join(dir,'model.sock');
-    let ownsDirectory = false, closeGateway;
+    let ownsDirectory = false, closeGateway, closeMcp;
     entry.cleanup = async () => {
-      await closeGateway?.();
-      if (ownsDirectory) await rm(dir,{recursive:true,force:true});
+      try { await Promise.all([closeGateway?.(),closeMcp?.()]); }
+      finally { if (ownsDirectory) await rm(dir,{recursive:true,force:true}); }
     };
     entry.ready = (async () => {
       const binary = await this.installation.executable();
@@ -46,7 +48,30 @@ export class ProfileTerminals {
       ownsDirectory = true;
       closeGateway = await openModelGateway(socket,auth,config.modelBaseUrl,stop.signal);
       stop.signal.throwIfAborted();
-      return {binary,bootstrap,socket,codeModeHost};
+      if (!data.mcpPolicy) return {binary,bootstrap,socket,codeModeHost};
+      const {pappai=true,...choices}=data.mcp ?? {};
+      const selected=await selectProfileMcp(config,data.node,Object.keys(choices).filter(name=>choices[name]===true));
+      if (!data.mcpPolicy.network && [...selected.values()].some(entry=>entry.transport==='http'))
+        throw Error('Profile MCP network access denied');
+      const servers=[...selected].map(([name,value])=>({name,transport:value.transport,
+        startup_timeout_sec:value.startup_timeout_sec,tool_timeout_sec:value.tool_timeout_sec}));
+      const mcpSocket=join(dir,'mcp.sock');
+      const mcpRequirements=join(dir,'requirements.toml');
+      if (selected.size) closeMcp=await openMcpBroker(mcpSocket,selected,data.mcpPolicy,stop.signal);
+      if (!data.admin) {
+        const stdio=new Map([...selected].filter(([,entry])=>entry.transport==='stdio'));
+        const rules=['[mcp_servers]',stdioConfig(stdio,'/run/pappai/cli/3','/run/pappai/mcp.sock').requirementsToml];
+        if (pappai) rules.push('[mcp_servers.pappai.identity.command]','executable="/usr/local/bin/pappai"',
+          'args=[{match="exact",value="mcp"}]');
+        for (const [name,value] of selected) if (value.transport==='http') rules.push(
+          '[mcp_servers.'+name+'.identity.url]','match="regex"',
+          'value='+JSON.stringify('http://127\\.0\\.0\\.1:[0-9]+/mcp/[a-f0-9]{64}/'+name));
+        await writeFile(mcpRequirements,rules.join('\n')+'\n',{mode:0o600,flag:'wx'});
+      }
+      stop.signal.throwIfAborted();
+      return {binary,bootstrap,socket,codeModeHost,mcp:{pappai,servers,
+        ...(selected.size ? {socket:mcpSocket} : {}),client:mcpClient,
+        ...(!data.admin ? {requirements:mcpRequirements} : {})}};
     })();
     try { return await entry.ready; }
     catch (error) {
