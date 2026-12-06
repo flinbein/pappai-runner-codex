@@ -115,9 +115,10 @@ export class ModelControls {
     if (!Object.hasOwn(modelMethods,method)) throw Error('Unknown APP method')
     if (!data || typeof data!=='object' || Array.isArray(data)) throw Error('Invalid model method arguments')
     const fields=Object.keys(data)
-    const isSet=method==='agent.model.set'
-    if (isSet!==!!fields.length || fields.some(key=>!keys.includes(key) || !validValue(data[key])))
-      throw Error('Invalid model method arguments')
+    const validFields=method==='agent.model.set'
+      ? fields.length>0 && fields.every(key=>keys.includes(key) && validValue(data[key]))
+      : fields.length===0
+    if (!validFields) throw Error('Invalid model method arguments')
     if (method==='agent.model.list') {
       const catalog=await this.#catalog()
       return {models:[...catalog.values()].map(({isDefault,...entry})=>entry)}

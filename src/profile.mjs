@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import { mcpMethod } from './http-mcp.mjs';
@@ -102,7 +102,7 @@ async function runProfileMethod(config, id, method, data, reader, context) {
   return {configured:true};
 }
 
-export function attachProfileMethods(config,profiles=[]) {
+export function attachProfileMethods(config,profiles) {
   const requests=new Map(), checks=new Map();
   const send=(type,payload)=>{ if (process.connected) process.send({type,payload},()=>{}); };
   async function publish(id) {
@@ -142,5 +142,8 @@ export function attachProfileMethods(config,profiles=[]) {
     }).finally(()=>checks.delete(msg.id));
   });
   send('profileMethods',{methods});
-  for (const id of profiles) void publish(id).catch(()=>{});
+  const inventory = profiles ? Promise.resolve(profiles) : profilesRoot(config,false)
+    .then(root=>readdir(root,{withFileTypes:true}))
+    .then(entries=>entries.filter(entry=>entry.isDirectory() && nodeIdPattern.test(entry.name)).map(entry=>entry.name));
+  void inventory.then(ids=>Promise.allSettled(ids.map(publish))).catch(()=>{});
 }
