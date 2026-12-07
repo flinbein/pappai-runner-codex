@@ -65,13 +65,36 @@ const instanceSettings = object({
   ]}},
 })
 export const runConfigurationSchema = {
-  type:'object',$defs:{pattern},oneOf:[
+  type:'object',
+  $defs:{pattern},
+  examples:[{settings:{
+    cwd:'/workspace',
+    instructions:'Summarize incoming messages and answer report requests.',
+    features:{'reports.generate':{type:'method',version:'1',description:'Generate a report.',
+      schema:{input:{type:'object'},output:{type:'object',properties:{summary:{type:'string'}},
+        required:['summary'],additionalProperties:false}}}},
+    triggers:[
+      {node:'./**',events:'message.received',session:{from:'parameters',select:'/data/chatId'}},
+      {method:'reports.generate',run:{instructions:'Summarize the method input as a report.'}},
+    ],
+  }}],
+  oneOf:[
     variant(oneShotSettings,object({mode:{const:'oneShot'},poolSize:{type:'integer',minimum:1,maximum:20},maxLifetimeMs:duration},['mode'])),
     variant(object({...launchSettings,mcp,trackContext:{type:'boolean'},maxSessionBytes:sessionLimit}),object({mode:{const:'persistent'},idleTimeoutMs:{anyOf:[duration,{type:'null'}]},
       maxRestarts:{type:'integer',minimum:0,maximum:10}},['mode'])),
     object({settings:instanceSettings},['settings']),
   ],
 }
+export const manifestDocumentation = [
+  '## Codex runner',
+  'Set shared launch defaults in `settings`: `cwd`, `model`, `effort`, `instructions` and `env`. Named sessions share these settings. A one-shot `run` can override individual launch settings. The APP needs an authorized Codex PROFILE whose scope includes the APP. The working directory and files must be accessible to the APP.',
+  'Use `triggers[].session` with a literal name or a Pattern to create or resume a conversation. For an event, use `node` to select the sender and `events` to match a name, an ordered selector list, or a name-to-data-schema map. A Pattern can read `/data` for events, `/input` for calls and `/caller` for the sender. A session must have a nonempty name. Users can also send text to a session with `agent.session.sendMessage({session,input})`.',
+  'Define base named subscriptions in `settings.subscriptions`. They route future events to existing sessions. Use a trigger with `session` to start a conversation from its first event. A session receives an event once even if multiple rules match. Use an optional `track` on a session trigger or a subscription to pick an action based on whether tracked work is `absent`, `pending` or `processing`. Its `key` is a Pattern scoped to the sender. Each state defaults to `ignore`. Use `enqueue` for a new job, `replace` or `remove` for pending work, and `steer` for a processing turn. Trigger rules take precedence over subscriptions for the same session. Conflicting rules at the same precedence leave the queue unchanged. A trigger with only a filter and `track` can target previously tracked work without creating sessions.',
+  'Use `triggers[].run` for an independent turn with no named session. Declare callable methods in `settings.features` and give each method exactly one trigger with either `session` or `run`. Feature names under `agent` and `$` are reserved. Use `schema.input` for the call arguments and `schema.output` for the JSON result. One-shot JSON methods complete from the model output. In named sessions the agent must call `respondToMethod` with a result or error.',
+  'For a CLI method, declare `pipe:true` and use a one-shot `run`. The client sends UTF-8 stdin through EOF and receives streamed text on stdout. Omit the output schema for a pipe. Codex APPs have no interactive terminal method.',
+  'Configure MCP once with `settings.mcp`. Select connections from the APP’s PROFILE by name with `mcp.profile`. Use `mcp.servers` for APP-local HTTP URLs. Keep connection names unique. The APP needs network permission for HTTP connections, and PROFILE connections follow the applicable PROFILE policy. Shared launch controls include `maxSessions` (default 100), `maxConcurrentTurns` (default 10) and the optional `maxSessionBytes`.',
+].join('\n\n')
+
 const messageId = {type:'string',minLength:1,maxLength:4096}
 const status = object({status:{enum:['idle','working']},sender:string},['status'])
 const message = object({id:messageId,role:{enum:['user','assistant','event','method']},text:string,

@@ -11,7 +11,7 @@ import { ProfileTerminals } from './profile-terminal.mjs'
 import { join, posix } from 'node:path'
 import { CodexInstallation, runnerMethods } from './installation.mjs'
 import { contextFeatures } from './context.mjs'
-import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
+import { runConfigurationSchema, persistentFeatures, manifestDocumentation } from './run-configuration.mjs'
 import { templates, templateForm, generateTemplate } from './templates.mjs'
 import { ModelControls, modelMethods } from './model.mjs'
 import { executorSettings, generatedImagesPath } from './tools.mjs'
@@ -136,7 +136,7 @@ process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
 send('runnerReady',{kind:'codex',nodeCleanup:true,profileMcp:true,settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,persistentAppMethods:modelMethods,methods:runnerMethods,profileTerminalMethods,
-  ...(patternModule && {appInstances:true,instanceFeatures,conditionalInstanceFeatures}),
+  ...(patternModule && {appInstances:true,instanceFeatures,conditionalInstanceFeatures,manifestDocumentation}),
   profileDocuments:profileDocuments(config.runnerName),profileMethodDocs,
   appDocuments:{agent:{version:'1',description:'Methods and events for managing a Codex agent.',
     doc:'Read the features advertised by this APP to see which agent operations are available. Persistent agents also expose chat and session controls.'}},

@@ -7,6 +7,7 @@ import persistent from '../examples/persistent.json' with {type:'json'}
 
 test('complete Codex variants match their mode and reject unsupported nested settings',()=>{
   const validate=new Ajv2020({strict:true}).compile(runConfigurationSchema)
+  for (const example of runConfigurationSchema.examples) assert.ok(validate(example),JSON.stringify(validate.errors))
   const shot=oneShot.run.asAgent, session=persistent.run.asAgent
   for (const variant of [shot,session,{...shot,settings:{events:{instructions:{select:'/text',from:'parameters'}}}}])
     assert.ok(validate(variant),JSON.stringify(validate.errors))

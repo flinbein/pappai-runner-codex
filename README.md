@@ -71,6 +71,10 @@ Both modes use temporary Codex homes and the selected native CLI release. The ru
 
 ### APP run variants
 
+For a new APP, call `$.children.appManifestSchema` on its parent with the installed runner name. The result includes a JSON Schema for one configuration and instructions for named sessions, one-shot triggers, methods and MCP. After creation the same information is available from `$.app.manifest.getSchema`. Put the configuration under a name at the manifest root and save the complete source using `$.app.manifest.set`.
+
+#### Legacy worker variants
+
 Each key in `run` names a complete variant with `settings` and `executors`. In a one-shot variant, define methods under `settings.methods` with optional `inputSchema` and `outputSchema`. The model receives the JSON input as its user message. Each invocation uses its own temporary thread. To process subscribed events, add `settings.events`, for example `{"cwd":"/tmp","instructions":"Summarize each incident."}`. This one handler receives the event name, source, subscription and data. Without it the runner acknowledges events without starting a model turn.
 
 Set `model`, `effort` and `instructions` in settings for APP defaults. Each method or event handler can override individual fields. For example, a method can set `"instructions":{"select":"/prompt","from":"options"}`. An explicitly empty instructions string clears the default for that handler. The controller resolves Patterns in the context of the assignment.
