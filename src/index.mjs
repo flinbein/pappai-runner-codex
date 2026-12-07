@@ -3,6 +3,8 @@ import { cleanupNodeData, readNodeInventory, validNodeInventory } from './node-c
 import { RunnerHost, sessionTools } from './host.mjs'
 import { instanceFeatures, conditionalInstanceFeatures } from './instance-features.mjs'
 import { deleteSessionStorage, openInstanceQueue } from './instance-storage.mjs'
+import { readSavedHistory } from './saved-history.mjs'
+import { sessionStorageDirectory } from './storage-keys.mjs'
 import { catalogModels, prepareWorker, privateDir } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
 import { profileDocuments, profileMethodDocs } from './profile-contract.mjs'
@@ -65,6 +67,8 @@ const host = new RunnerHost(config,async (config,job) => {
   },
   openQueue:(appId,settings)=>openInstanceQueue(config,appId,settings),
   deleteSession:(appId,session)=>deleteSessionStorage(config,appId,session),
+  readSavedHistory:(appId,session,data,settings)=>
+    readSavedHistory(sessionStorageDirectory(config.stateDir,appId,session),data,settings),
 })
 let cachedModels
 async function modelChoices() {

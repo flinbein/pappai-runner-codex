@@ -723,6 +723,7 @@ export class RunnerHost {
       const queue=await this.instanceServices.openQueue(appId,configuration.settings)
       try {
         const services={...this.instanceServices,run:(task,settings,output)=>this.#ownedWorker(data,task.session,task.item,settings,false,output),
+          readSavedHistory:this.instanceServices.readSavedHistory?.bind(null,appId),
           querySession:async(session,settings)=>{
             const worker=this.#ownedWorker(data,session,undefined,settings,true)
             await worker.ready

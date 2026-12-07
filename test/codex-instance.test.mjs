@@ -13,7 +13,7 @@ import { ModelControls } from '../src/model.mjs'
 
 const fixture=fileURLToPath(new URL('./fixtures/app-server.mjs',import.meta.url))
 
-async function setup(t,settings,{measure=false}={}) {
+async function setup(t,settings,{measure=false,savedHistory}={}) {
   const dir=await mkdtemp(join(tmpdir(),'codex-named-'))
   const log=join(dir,'native.jsonl')
   const events=new EventEmitter()
@@ -31,6 +31,7 @@ async function setup(t,settings,{measure=false}={}) {
     if (type==='appEvent') { published.push(payload); events.emit('published') }
   },undefined,models,{
     openQueue:async()=>new InstanceQueue(join(dir,'queue.sqlite'),settings),
+    readSavedHistory:savedHistory && ((appId,session,data,settings)=>savedHistory(join(dir,session),data,settings)),
     reserve:async()=>({}),
     replaceSelectors:async(session,change)=>{ if (change) selectors.set(session,change); else selectors.delete(session) },
     deleteSession:async name=>rm(join(dir,name),{recursive:true,force:true}),
@@ -100,6 +101,17 @@ test('named chats run independently, accept event triggers, resume history and d
   assert.equal((await log()).filter(entry=>entry.method==='thread/resume').length,1)
   assert.deepEqual(await call('agent.session.delete',{session:'alice'}),{accepted:true})
   assert.deepEqual(await call('agent.session.list',{}),{sessions:['bob']})
+})
+
+test('named chat history uses the saved page without resuming an idle session',async t=>{
+  const savedPage={messages:[{id:'saved',role:'assistant',text:'From the saved session'}],
+    hasMoreBefore:false,hasMoreAfter:false}
+  const {call,wait,waitUntilSettled,log}=await setup(t,{}, {savedHistory:async()=>savedPage})
+  await call('agent.session.sendMessage',{session:'daily',input:'hello'})
+  await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='daily')
+  await waitUntilSettled(0)
+  assert.deepEqual(await call('agent.session.getHistory',{session:'daily'}),savedPage)
+  assert.equal((await log()).filter(entry=>entry.method==='thread/resume').length,0)
 })
 
 test('one-shot and session methods use different response paths',async t=>{

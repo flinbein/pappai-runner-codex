@@ -5,7 +5,7 @@ import { httpConfig, resolveHttpMcp } from './http-mcp.mjs';
 import { mcpClient, openMcpBroker, openAppHttpProxy, stdioConfig } from './mcp-broker.mjs';
 import { sessionAuth } from './session-auth.mjs';
 import { executorSettings, generatedImagesPath } from './tools.mjs';
-import { appStorageKey } from './storage-keys.mjs';
+import { sessionStorageDirectory } from './storage-keys.mjs';
 
 const cliPath = '/opt/codex/bin/codex';
 const home = '/state/codex';
@@ -197,9 +197,7 @@ export async function prepareWorker(config, job) {
   if (!job.profileId || typeof job.appId !== 'string' || !job.appId ||
       !['oneShot','persistent'].includes(job.mode)) throw new Error('Invalid Codex worker assignment');
   const auth = await sessionAuth(config, job.profileAuthId ?? job.profileId, rotateProfile);
-  const appState = join(config.stateDir, appStorageKey(job.appId));
-  const state = job.mode !== 'persistent' ? null : job.sessionKey && job.sessionKey!=='default'
-    ? join(appState,'named',appStorageKey(job.sessionKey)) : appState;
+  const state = job.mode === 'persistent' ? sessionStorageDirectory(config.stateDir,job.appId,job.sessionKey) : null;
   return {...await namespace(config, state, null, run=>resolveHttpMcp(config,job,async entries=>{
     const socketDir=await mkdtemp(join(await privateDir('/run/pappai/private/mcp'),'worker-'));
     const socket=join(socketDir,'mcp.sock');

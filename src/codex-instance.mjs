@@ -283,6 +283,10 @@ export class CodexInstance {
     const previous=this.#queries.get(session)
     const query=Promise.resolve(previous).catch(()=>{}).then(async ()=>{
       await running?.settled
+      if (legacy==='agent.getHistory') {
+        const page=await this.services.readSavedHistory?.(session,item.data,this.settings)
+        if (page!==undefined) return page
+      }
       const worker=await this.services.querySession(session,this.#launch(item))
       try { return await worker.query({...item,method:legacy}) }
       finally { await worker.stop() }
