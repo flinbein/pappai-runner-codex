@@ -1,5 +1,6 @@
 import { contextFeatures } from './context.mjs'
 import { persistentFeatures } from './run-configuration.mjs'
+import { modelFeatures, modelMethods } from './model.mjs'
 
 const session={type:'string',minLength:1,maxLength:4096}
 const accepted={type:'object',properties:{accepted:{const:true}},required:['accepted'],additionalProperties:false}
@@ -27,6 +28,8 @@ export const sessionEvents=new Map([
 const features={...persistentFeatures,...contextFeatures}
 const contextRoot='agent.session.context'
 const namedFeatures={
+  ...modelFeatures,
+  ...Object.fromEntries(Object.entries(modelMethods).map(([name,{settingsKeys,...feature}])=>[name,feature])),
   'agent.session':{type:'document',version:'1',description:'Use and manage named Codex sessions.'},
   'agent.session.status':{type:'document',version:'1',description:'Read the current state of a named session.'},
   [contextRoot]:contextFeatures['agent.context'],

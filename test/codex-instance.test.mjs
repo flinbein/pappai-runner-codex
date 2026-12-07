@@ -8,23 +8,28 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { RunnerHost } from '../src/host.mjs'
 import { InstanceQueue } from '../src/instance-queue.mjs'
+import { instanceFeatures } from '../src/instance-features.mjs'
+import { ModelControls } from '../src/model.mjs'
 
 const fixture=fileURLToPath(new URL('./fixtures/app-server.mjs',import.meta.url))
 
-async function setup(t,settings) {
+async function setup(t,settings,{measure=false}={}) {
   const dir=await mkdtemp(join(tmpdir(),'codex-named-'))
   const log=join(dir,'native.jsonl')
   const events=new EventEmitter()
   const published=[]
   const selectors=new Map()
+  const models=new ModelControls(async()=>dir,async()=>['original','updated'].map(model=>({
+    model,supportedReasoningEfforts:[{reasoningEffort:'high'},{reasoningEffort:'medium'}],
+  })),event=>published.push(event))
   const host=new RunnerHost({},async (_config,job)=>{
     const cwd=job.sessionKey ? join(dir,job.sessionKey) : dir
     await mkdir(cwd,{recursive:true})
-    return {executable:process.execPath,args:[fixture,log],cwd,env:{},
+    return {executable:process.execPath,args:[fixture,log],cwd,env:measure ? {PAPPAI_TEST_SESSION_FILES:'1'} : {},
       threadParams:{cwd},stateFile:join(cwd,'thread.json'),cleanup:async()=>{}}
   },(type,payload)=>{
     if (type==='appEvent') { published.push(payload); events.emit('published') }
-  },undefined,undefined,{
+  },undefined,models,{
     openQueue:async()=>new InstanceQueue(join(dir,'queue.sqlite'),settings),
     reserve:async()=>({}),
     replaceSelectors:async(session,change)=>{ if (change) selectors.set(session,change); else selectors.delete(session) },
@@ -57,6 +62,25 @@ async function setup(t,settings) {
   return {call,request,wait,waitUntilSettled,selectors,
     log:async()=> (await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line))}
 }
+
+test('named chats expose model controls and return measured metadata after the worker exits',async t=>{
+  const {call,wait,waitUntilSettled,log}=await setup(t,{model:'original',effort:'high'},{measure:true})
+  for (const name of ['agent.model.get','agent.model.list','agent.model.set','agent.model.updated'])
+    assert.ok(instanceFeatures[name])
+  assert.deepEqual(await call('agent.model.get',{}),{model:'original',effort:'high'})
+  assert.equal((await call('agent.model.list',{})).models.length,2)
+  await call('agent.model.set',{model:'updated',effort:'medium'})
+  await wait('agent.model.updated',data=>data.current.model==='updated')
+  await call('agent.session.sendMessage',{session:'daily',input:'hello'})
+  await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='daily')
+  await waitUntilSettled(0)
+  const measurement=await call('agent.session.get',{session:'daily'})
+  assert.equal(measurement.startedAt,'2023-11-14T22:13:20.000Z')
+  assert.equal(measurement.sizeBytes,100)
+  const started=(await log()).find(entry=>entry.method==='turn/start')
+  assert.equal(started.params.model,'updated')
+  assert.equal(started.params.effort,'medium')
+})
 
 test('named chats run independently, accept event triggers, resume history and delete a session',async t=>{
   const {call,request,wait,waitUntilSettled,log}=await setup(t,{

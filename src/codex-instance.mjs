@@ -4,6 +4,7 @@ import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import { chatMethods } from './instance-features.mjs'
 import { runtimeSubscriptionsSchema } from './run-configuration.mjs'
+import { modelMethods } from './model.mjs'
 
 const ajv=new Ajv2020({strict:true,addUsedSchema:false,ownProperties:true})
 addFormats(ajv)
@@ -342,6 +343,12 @@ export class CodexInstance {
   async call(item,deadline) {
     const {method,data}=item
     if (this.#closed || !this.#ready) throw Error('Agent instance is unavailable')
+    if (Object.hasOwn(modelMethods,method)) {
+      const expand=this.#expand(item)
+      const settings=Object.fromEntries((modelMethods[method].settingsKeys ?? [])
+        .filter(key=>Object.hasOwn(this.settings,key)).map(key=>[key,expand(this.settings[key])]))
+      return this.services.modelCall(method,data,settings)
+    }
     if (method==='agent.session.list') return {sessions:this.queue.sessions()}
     if (method==='agent.session.deleteAll') {
       this.#checkAvailable()

@@ -111,7 +111,7 @@ export class ModelControls {
     await Promise.allSettled(appIds.map(id=>this.#pending.get(id)))
   }
 
-  async call(appId,method,data,settings={}) {
+  async call(appId,method,data,settings={},publish=this.publish) {
     if (!Object.hasOwn(modelMethods,method)) throw Error('Unknown APP method')
     if (!data || typeof data!=='object' || Array.isArray(data)) throw Error('Invalid model method arguments')
     const fields=Object.keys(data)
@@ -151,7 +151,7 @@ export class ModelControls {
         else delete saved.defaultEffort
       }
       await this.#write(file,saved)
-      this.publish({appId,event:'agent.model.updated',data:{previous,current,changed}})
+      publish({appId,event:'agent.model.updated',data:{previous,current,changed}})
       return current
     })
     this.#pending.set(appId,pending)

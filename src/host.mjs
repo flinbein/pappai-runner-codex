@@ -512,10 +512,13 @@ class Worker {
         } else await startThread(await savedThread(spec.stateFile))
       } else await startThread()
       if (this.#stopping) return
+      // Fetch the saved metadata before a named session can serve its first read.
+      if (this.job.instanceId && this.#saved && !this.#resetGate) await this.#sampleSession(false)
+      if (this.#stopping) return
       this.#started = true
       this.emit('started',this.persistent ? {chatControls:true} : {})
       // A resumed session already crossed its previous thresholds.
-      if (this.#saved && !this.#resetGate) await this.#sampleSession(false)
+      if (!this.job.instanceId && this.#saved && !this.#resetGate) await this.#sampleSession(false)
       if (!this.job.holdFirst) this.deliver(this.job)
       while (!this.#stopping) {
         const item = await this.#incoming.promise
@@ -726,6 +729,8 @@ export class RunnerHost {
             return worker
           },
           emit:(event,payload)=>this.emit('appEvent',{appId,instanceId:data.instanceId,event,data:payload}),
+          modelCall:(method,input,settings)=>this.models.call(appId,method,input,settings,
+            event=>this.emit('appEvent',{...event,instanceId:data.instanceId})),
           deleteSession:session=>this.instanceServices.deleteSession(appId,session),
           replaceSelectors:(session,selectors)=>this.instanceServices.replaceSelectors ?
             this.instanceServices.replaceSelectors(session,selectors) :
