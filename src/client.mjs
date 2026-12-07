@@ -110,12 +110,24 @@ export class AppServer {
       compact.done.resolve(params.turn.status)
     }
     if (!active || params?.threadId !== active.threadId ||
-        (method !== 'item/completed' && method !== 'turn/completed')) return
+        (method !== 'item/completed' && method !== 'turn/completed' &&
+         (!active.output || method!=='item/started' && method!=='item/agentMessage/delta'))) return
     const id = method === 'turn/completed' ? params.turn.id : params.turnId
     if (typeof id !== 'string' || (active.id && active.id !== id)) return
     if (!active.records.has(id) && active.records.size >= 8) throw Error('Too many simultaneous turns')
     const record = active.records.get(id) ?? {}
     active.records.set(id,record)
+    if (active.output && method==='item/started' && params.item?.type==='agentMessage') {
+      if (params.item.phase==='final_answer') record.finalItem=params.item.id
+      return
+    }
+    if (method==='item/agentMessage/delta') {
+      if (typeof params.delta==='string' && params.itemId===record.finalItem) {
+        record.written=(record.written ?? '')+params.delta
+        active.output(params.delta)
+      }
+      return
+    }
     if (method === 'item/completed') {
       record.text = finalText(params.item) ?? record.text
       const {type,status,failure,savedPath} = params.item ?? {}
@@ -183,9 +195,9 @@ export class AppServer {
     if (!account) throw Error('Codex profile has no authenticated account')
   }
 
-  async turn(params,onStarted) {
+  async turn(params,onStarted,output) {
     const active = this.#turn = {threadId:params.threadId,records:new Map(),done:Promise.withResolvers(),
-      ready:Promise.withResolvers(),callIds:new Set()}
+      ready:Promise.withResolvers(),callIds:new Set(),output}
     // Loss can occur before the turn/start acknowledgement.
     active.done.promise.catch(() => {})
     try {

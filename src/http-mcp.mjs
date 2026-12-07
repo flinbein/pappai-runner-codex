@@ -237,13 +237,24 @@ export function httpConfig(entries) {
   return {configToml:configLines.join('\n')+'\n',requirementsToml:requirements.join('\n')+'\n'};
 }
 export async function selectProfileMcp(config,id,names) {
+  return selectProfileMcpChain(config,[{id}],names);
+}
+
+export async function selectProfileMcpChain(config,chain,names) {
   if (!Array.isArray(names) || names.length > 64 || new Set(names).size !== names.length) throw Error('Invalid MCP profile selection');
   return new Map(await Promise.all(names.map(async name=>{
     validName(name);
-    const entry = await readMcp(config,id,name);
-    if (!entry.oauth) return [name,entry];
-    const {transport,url,startup_timeout_sec,tool_timeout_sec,revision} = entry;
-    return [name,{transport,url,startup_timeout_sec,tool_timeout_sec,oauthHeaders:oauthAccess(config,id,name,revision)}];
+    for (const {id,policy} of chain) {
+      let entry;
+      try { entry = await stored(await serverDir(config,id,false),name); }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      const brokerPolicy = policy ? {brokerPolicy:policy} : {};
+      if (!entry.oauth) return [name,{...entry,...brokerPolicy}];
+      const {transport,url,startup_timeout_sec,tool_timeout_sec,revision} = entry;
+      return [name,{transport,url,startup_timeout_sec,tool_timeout_sec,...brokerPolicy,
+        oauthHeaders:oauthAccess(config,id,name,revision)}];
+    }
+    throw Error('Unknown profile MCP server');
   })));
 }
 export async function resolveHttpMcp(config,job,resolveShared) {
@@ -251,8 +262,9 @@ export async function resolveHttpMcp(config,job,resolveShared) {
   if (!mcp) return denied;
   keys(mcp,['profile','servers']);
   const appNetwork = job.sandbox === null || job.sandbox?.network === true;
-  const names = job.profileMcpPolicy || (appNetwork && job.profileMcpNetwork === true) ? (mcp.profile ?? []) : [];
-  const selected = await selectProfileMcp(config,job.profileId,names);
+  const chain = job.profileMcpChain;
+  const names = chain || job.profileMcpPolicy || (appNetwork && job.profileMcpNetwork === true) ? (mcp.profile ?? []) : [];
+  const selected = chain ? await selectProfileMcpChain(config,chain,names) : await selectProfileMcp(config,job.profileId,names);
   const local = mcp.servers ?? {};
   if (!local || typeof local !== 'object' || Array.isArray(local) || Object.keys(local).length+selected.size > 64)
     throw Error('Invalid MCP servers');
@@ -264,11 +276,11 @@ export async function resolveHttpMcp(config,job,resolveShared) {
   const shared = new Map();
   for (const [name,entry] of selected) {
     if (entries.has(name)) throw Error('Duplicate MCP server name');
-    if (entry.transport === 'http' && appNetwork && job.profileMcpNetwork === true) {
+    if (entry.transport === 'http' && appNetwork && (entry.brokerPolicy?.network ?? job.profileMcpNetwork) === true) {
       if (resolveShared) shared.set(name,entry);
       else if (!entry.oauthHeaders) entries.set(name,entry);
     }
-    if (entry.transport === 'stdio' && resolveShared && job.profileMcpPolicy) shared.set(name,entry);
+    if (entry.transport === 'stdio' && resolveShared && (entry.brokerPolicy ?? job.profileMcpPolicy)) shared.set(name,entry);
   }
   const http = httpConfig(entries);
   if (!shared.size) return http;

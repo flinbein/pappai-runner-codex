@@ -69,7 +69,24 @@ for await (const line of createInterface({input:process.stdin})) {
       writeFileSync(rollout(threadId),'X'.repeat(100))
     }
     const record=JSON.parse(params.input[0].text)
+    if (typeof record.stdin==='string') {
+      ok({turn:{id:turnId,status:'inProgress',items:[]}})
+      const item={type:'agentMessage',id:'cli',phase:'final_answer'}
+      send({method:'item/started',params:{threadId,turnId,item}})
+      const delta=JSON.stringify([record.input,record.stdin])
+      send({method:'item/agentMessage/delta',params:{threadId,turnId,itemId:item.id,delta}})
+      if (record.input==='fail') { complete('failed'); continue }
+      send({method:'item/completed',params:{threadId,turnId,item:{...item,text:delta+'!'}}})
+      complete('completed')
+      continue
+    }
     const data=record?.method || record?.event ? record.data : record
+    if (data?.input==='install-filters') {
+      ok({turn:{id:turnId,status:'inProgress',items:[]}})
+      send({method:'item/tool/call',id:'dynamic',params:{threadId,turnId,tool:'sessionSubscriptions',callId:'apply-filters',
+        arguments:{operation:'set',subscriptions:{mine:{node:'~',events:'updated'}}}}})
+      continue
+    }
     if (data === 'exit') process.exit(19)
     const reply=data === 'invalid' ? '{"result":"wrong"}' : data === 'malformed' ? '{' :
       params.outputSchema ? '{"result":7}' : 'reply-' + data

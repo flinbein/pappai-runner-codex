@@ -50,7 +50,7 @@ export async function openMcpBroker(path,entries,policy,signal) {
   const server = createServer((incoming,outgoing)=>{
     const name = incoming.url?.match(/^\/http\/([a-z][a-z0-9_-]*)$/)?.[1];
     const entry = entries.get(name);
-    if (!entry || entry.transport !== 'http' || !policy.network ||
+    if (!entry || entry.transport !== 'http' || (entry.brokerPolicy ?? policy).network !== true ||
         !['GET','POST','DELETE'].includes(incoming.method)) { outgoing.writeHead(404).end(); return; }
     if (!entry.oauthHeaders) {
       forwardHttp(incoming,outgoing,entry.url,entry.http_headers,life.signal);
@@ -81,7 +81,7 @@ export async function openMcpBroker(path,entries,policy,signal) {
     socket.on('close',()=>pending.abort());
     // EOF can be the client's normal end-of-input. The child may still write replies.
     const launch = async ()=>{
-      const child = await spawnMcp(entry,policy,active);
+      const child = await spawnMcp(entry,entry.brokerPolicy ?? policy,active);
       children.add(child);
       child.on('error',()=>socket.destroy());
       child.stdout.on('error',()=>socket.destroy());

@@ -369,6 +369,7 @@ test('real Codex sends structured output format and restores a previous turn to 
     assert.match(JSON.stringify(requests[1].input),/PRIVATE-HISTORY-MARKER/)
     assert.match(JSON.stringify(requests[1].input),/continue/)
     const chat=(id,input)=>({id,from:'app',event:'$.session.message',data:{sender:'caller',input}})
+    await next.wait('written','next')
     next.host.receive({type:'deliver',id:'next',item:chat('question','Original question')})
     await Promise.race([holding.promise,new Promise((_,reject)=>{
       AbortSignal.timeout(15000).addEventListener('abort',()=>reject(Error('No provider request for chat')))

@@ -12,7 +12,7 @@ export function inputMessage(record,id) {
     return {id,role:'user',text:record.data.input,sender}
   if (record?.event || record?.method) {
     const data = typeof record.data === 'string' ? record.data : JSON.stringify(record.data)
-    return {id,role:'event',text:[record.event ?? record.method,data].filter(Boolean).join('\n'),
+    return {id,role:record.method && record.methodCall===true ? 'method' : 'event',text:[record.event ?? record.method,data].filter(Boolean).join('\n'),
       ...(typeof record.from === 'string' && {sender:record.from})}
   }
 }

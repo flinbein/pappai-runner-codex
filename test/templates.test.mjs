@@ -2,6 +2,21 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {templateForm,generateTemplate} from '../src/templates.mjs'
 
+test('named agent templates show the selected PROFILE MCPs and save a configuration dictionary', () => {
+  const context = {
+    dictionary:true,configuration:'main',mcpNames:['calendar','tasks'],
+    manifest:{main:{settings:{cwd:'/workspace',mcp:{profile:['tasks']}}},other:{settings:{cwd:'/tmp'}}},
+  }
+  const form = templateForm('persistentAgent',context)
+  assert.deepEqual(form.formData.mcpProfile,{calendar:false,tasks:true})
+  const generated = generateTemplate('persistentAgent',{
+    ...form.formData,mcpProfile:{calendar:true,tasks:false},
+  },context)
+  assert.deepEqual(generated.main.settings.mcp.profile,['calendar'])
+  assert.deepEqual(generated.other,context.manifest.other)
+  assert.equal(generated.main.executors,undefined)
+})
+
 const models=[{model:'first',displayName:'First',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'}]},
   {model:'second',displayName:'Second',supportedReasoningEfforts:[{reasoningEffort:'high'}]}]
 test('persistent form places loss warning by instructions and checks model-dependent effort',()=>{

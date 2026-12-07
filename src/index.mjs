@@ -1,12 +1,14 @@
 import { UsageStore, usageMethods } from './usage.mjs'
 import { cleanupNodeData, readNodeInventory, validNodeInventory } from './node-cleanup.mjs'
-import { RunnerHost } from './host.mjs'
+import { RunnerHost, sessionTools } from './host.mjs'
+import { instanceFeatures, conditionalInstanceFeatures } from './instance-features.mjs'
+import { deleteSessionStorage, openInstanceQueue } from './instance-storage.mjs'
 import { catalogModels, prepareWorker, privateDir } from './policy.mjs'
 import { attachProfileMethods } from './profile.mjs'
 import { profileDocuments, profileMethodDocs } from './profile-contract.mjs'
 import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
 import { ProfileTerminals } from './profile-terminal.mjs'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { CodexInstallation, runnerMethods } from './installation.mjs'
 import { contextFeatures } from './context.mjs'
 import { runConfigurationSchema, persistentFeatures } from './run-configuration.mjs'
@@ -37,6 +39,7 @@ const models = new ModelControls(async () => {
   return privateDir(join(await privateDir(config.stateDir),'models'))
 },modelChoices,event=>send('appEvent',event))
 const terminals = new ProfileTerminals(config,installation)
+const patternModule=process.env.PAPPAI_PATTERN_MODULE ? await import(process.env.PAPPAI_PATTERN_MODULE) : undefined
 const host = new RunnerHost(config,async (config,job) => {
   const codexExecutablePath=await installation.executable()
   if (!process.env.PAPPAI_EXEC_ENVIRONMENT_MODULE) throw Error('Update the pappai controller to enable native Codex tools')
@@ -46,14 +49,23 @@ const host = new RunnerHost(config,async (config,job) => {
     const handler=executorSettings(job)
     const imagegen=handler?.imagegen === true
     if (spec.stateFile && await stat(spec.stateFile).catch(e=>{if(e.code!=='ENOENT')throw e}))
-      await upgradeThreadTools(dirname(spec.stateFile),imagegen)
+      await upgradeThreadTools(dirname(spec.stateFile),imagegen,job.instanceId ? sessionTools : [])
     const runtimeMounts=[...(job.runtimeMounts ?? [])]
     if (imagegen) runtimeMounts.push({source:join(spec.cwd,'generated_images'),target:generatedImagesPath,readonly:true})
     spec.environment=await openExecEnvironment({...job,runtimeMounts},
       codexExecutablePath,handler?.cwd ?? job.settings.cwd)
     return spec
   } catch (error) {await spec.cleanup(); throw error}
-},send,usage,models)
+},send,usage,models,patternModule && {
+  pattern:patternModule.patternResolver,
+  cwd:(directory,path)=>{
+    const cwd=path ?? directory
+    if (!cwd || !directory && !posix.isAbsolute(cwd)) throw Error('Agent requires an absolute working directory')
+    return posix.isAbsolute(cwd) ? cwd : posix.resolve(directory,cwd)
+  },
+  openQueue:(appId,settings)=>openInstanceQueue(config,appId,settings),
+  deleteSession:(appId,session)=>deleteSessionStorage(config,appId,session),
+})
 let cachedModels
 async function modelChoices() {
   const path=await installation.executable()
@@ -68,6 +80,9 @@ async function modelChoices() {
 }
 async function runnerCall({id,method,data}) {
   try {
+    if (method.startsWith('@instance.')) {
+      return send('runnerReply',{id,result:await host.instanceRequest(method.slice('@instance.'.length),data)})
+    }
     if (method==='@node.cleanup') {
       if (!validNodeInventory(data)) throw Error('Invalid node cleanup arguments')
       await models.waitForWrites(data.apps)
@@ -121,6 +136,7 @@ process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
 send('runnerReady',{kind:'codex',nodeCleanup:true,profileMcp:true,settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,persistentAppMethods:modelMethods,methods:runnerMethods,profileTerminalMethods,
+  ...(patternModule && {appInstances:true,instanceFeatures,conditionalInstanceFeatures}),
   profileDocuments:profileDocuments(config.runnerName),profileMethodDocs,
   appDocuments:{agent:{version:'1',description:'Methods and events for managing a Codex agent.',
     doc:'Read the features advertised by this APP to see which agent operations are available. Persistent agents also expose chat and session controls.'}},

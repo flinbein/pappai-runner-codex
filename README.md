@@ -117,6 +117,8 @@ Each call replaces the entry. `codex.mcp.list({})` maps server names to their la
 
 For HTTP OAuth, save the entry with `oauth: {}` for dynamic registration, or provide a registered `oauth.client_id` and the provider's client authentication settings. Call `codex.mcp.authorize` with the MCP name, open the returned URL, and paste the final loopback URL into `codex.mcp.authorize.complete` as `redirect_url`. Use `codex.mcp.authorize.status` to check stored authorization and `codex.mcp.authorize.disconnect` to clear the local grant. The runner shares and refreshes the grant for permitted PROFILE consumers.
 
+With a controller that supports PROFILE inheritance, call `<runner>.authorize.inherit` on the consuming PROFILE with the source PROFILE ID. The controller checks scope at each link. The runner uses the final PROFILE for Codex authorization and the nearest declaration for a selected MCP name. That MCP keeps its owner's credentials and resource policy.
+
 In the APP's `run.settings`, select shared servers by name under `mcp.profile`, and declare APP-owned HTTP endpoints under `mcp.servers`. This example selects the PROFILE's authenticated task service and an APP-local calendar endpoint that accepts unauthenticated requests.
 
 ```json

@@ -45,7 +45,6 @@ export const contextFeatures = {
     doc:[
       'Add this rule to manifest subscriptions to deliver an upward crossing of 50% to the APP. The source selector "." means the APP itself.',
       'The ratio ranges from 0 to 1. The first measurement has previous: null and does not match. After a drop below 0.5, the next upward crossing matches again.',
-      'For a personal subscription, add an id to the rule and pass it in {"subscriptions":[...]} to $.subscriptions.add.',
       [String.fromCharCode(96).repeat(3)+'json',JSON.stringify(contextSubscription(0.5),null,2),String.fromCharCode(96).repeat(3)].join('\n'),
     ].join('\n\n'),
     schema:{data:{type:'object',additionalProperties:false,required:['previous','current'],

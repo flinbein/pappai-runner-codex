@@ -23,8 +23,8 @@ export const saveGeneratedImageTool = {
   inputSchema:{type:'object',properties:{savedPath:string,destination:string},required:['savedPath','destination'],additionalProperties:false},
 }
 
-export function executorSettings({mode,method,settings}) {
-  return mode === 'persistent' ? settings : method ? settings?.methods?.[method] : settings?.events
+export function executorSettings({mode,method,settings,instanceId}) {
+  return mode === 'persistent' || instanceId ? settings : method ? settings?.methods?.[method] : settings?.events
 }
 
 export function executorTools(imagegen) {

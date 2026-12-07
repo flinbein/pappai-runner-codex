@@ -51,3 +51,25 @@ test('APP cannot pass stdio, http helper commands, credentials in urls, or unsco
     await assert.rejects(resolveHttpMcp({}, {profileId:randomUUID(),sandbox:null,settings:{mcp:{servers:{fixture:settings}}}}));
   }
 });
+
+test('a nearer MCP hides the inherited name even when its owner denies network access', async t => {
+  const root = process.platform === 'linux' ? '/run/pappai/private' : tmpdir();
+  await mkdir(root,{recursive:true,mode:0o700});
+  const profilesDir = await mkdtemp(join(root,'mcp-inheritance-'));
+  t.after(() => rm(profilesDir,{recursive:true,force:true}));
+  const config = {profilesDir};
+  const child = randomUUID(), team = randomUUID(), parent = randomUUID();
+  await mcpMethod(config,parent,'mcp.set',{name:'tasks',url:'https://public.example.test/mcp'});
+  await mcpMethod(config,child,'mcp.set',{name:'tasks',url:'https://personal.example.test/mcp'});
+  await mcpMethod(config,parent,'mcp.set',{name:'shared',url:'https://shared.example.test/mcp'});
+  const job = {
+    profileId:child,sandbox:{network:true},profileMcpNetwork:false,
+    profileMcpChain:[{id:child,policy:{network:false}},{id:team,policy:{network:true}},{id:parent,policy:{network:true}}],
+    settings:{mcp:{profile:['tasks','shared']}},
+  };
+  const resolved = await resolveHttpMcp(config,job);
+  assert.match(resolved.configToml,/shared\.example\.test/);
+  assert.doesNotMatch(resolved.configToml,/public\.example\.test|personal\.example\.test/);
+  job.profileMcpChain[0].policy.network = true;
+  assert.match((await resolveHttpMcp(config,job)).configToml,/personal\.example\.test/);
+});

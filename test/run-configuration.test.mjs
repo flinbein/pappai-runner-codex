@@ -28,3 +28,27 @@ test('imagegen must be true when present on persistent settings or a one-shot ha
   }
   assert.equal(validate({executors:{mode:'oneShot'},settings:{imagegen:true,events:{}}}),false)
 })
+
+test('one configuration declares named sessions and one-shot work with explicit public features', () => {
+  const validate = new Ajv2020({strict:true}).compile(runConfigurationSchema)
+  const settings = {
+    cwd:'/workspace',
+    maxSessions:100,
+    maxConcurrentTurns:10,
+    subscriptions:{inbox:{node:'TELEGRAM',events:['message.received']}},
+    features:{generate:{type:'method',version:'1',schema:{input:true,output:true}}},
+    triggers:[
+      {node:'TELEGRAM',events:'message.received',session:{from:'parameters',select:'/data/chatId'}},
+      {method:'generate',run:{instructions:'Generate the report.'}},
+    ],
+  }
+  assert.ok(validate({settings}),JSON.stringify(validate.errors))
+  assert.ok(validate({settings:{cwd:'/workspace',triggers:[]}}),JSON.stringify(validate.errors))
+  for (const invalid of [
+    {...settings,features:{...settings.features,'agent.session.list':{type:'method'}}},
+    {...settings,triggers:[{method:'generate',session:'chat',run:{}}]},
+    {...settings,triggers:[{method:'generate',run:{subscriptions:{}}}]},
+    {...settings,triggers:[{method:'generate',run:{mcp:{}}}]},
+    {...settings,maxConcurrentTurns:0},
+  ]) assert.equal(validate({settings:invalid}),false)
+})

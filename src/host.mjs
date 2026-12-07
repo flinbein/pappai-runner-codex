@@ -8,6 +8,8 @@ import { sessionMeasurement, sessionStartedAt } from './session.mjs'
 import { ContextMeasurements } from './context.mjs'
 import { AppServer } from './client.mjs'
 import { executorSettings, executorTools, generatedImagesPath, saveGeneratedImageTool, toolMethods } from './tools.mjs'
+import { CodexInstance } from './codex-instance.mjs'
+import { sessionEvents } from './instance-features.mjs'
 
 const ajv = new Ajv2020({strict:true,addUsedSchema:false,ownProperties:true})
 addFormats(ajv)
@@ -65,13 +67,28 @@ function schemaInstructions(schema) {
   return 'Return only a JSON object with a result property matching this JSON Schema: ' + JSON.stringify(schema)
 }
 
-function turnRequest(threadId,item,settings,effort,persistent) {
-  const record = {from:item.from,...(item.method ? {method:item.method} : {event:item.event,subscription:item.subscription}),data:item.data}
+export const respondToMethodTool={
+  type:'function',name:'respondToMethod',
+  description:'Respond to the current method call exactly once. You must return a result that matches the provided output schema, or decline with an error message.',
+  inputSchema:{type:'object',properties:{result:{},error:{type:'string',minLength:1,maxLength:4096}},additionalProperties:false},
+}
+export const sessionSubscriptionsTool={
+  type:'function',name:'sessionSubscriptions',
+  description:'Get or replace the named subscriptions for the current agent session. To add or remove a rule, get the current map and set the updated one. Use an empty object to subscribe to no events.',
+  inputSchema:{type:'object',properties:{operation:{enum:['get','set']},subscriptions:{type:'object',additionalProperties:true}},
+    required:['operation'],additionalProperties:false},
+}
+export const sessionTools=[respondToMethodTool,sessionSubscriptionsTool]
+
+function turnRequest(threadId,item,settings,effort,persistent,respondViaTool=false) {
+  const record = {from:item.from,...(item.method ? {method:item.method,...(respondViaTool && {methodCall:true})} : {event:item.event,subscription:item.subscription,
+    subscriptionIds:item.subscriptionIds}),data:item.data}
   const named = item.method && settings.methods && Object.hasOwn(settings.methods,item.method)
   if (item.method && (settings.eventSession || (settings.methods || settings.events) && !named))
     throw Error('Unknown Codex method')
   if (persistent) record.messageId = item.id
-  const input = [{type:'text',text:JSON.stringify(named ? item.data ?? null : record)}]
+  const input = [{type:'text',text:JSON.stringify(item.streamMode ?
+    {from:item.from,method:item.method,input:item.data ?? null,stdin:item.cliStdin} : named ? item.data ?? null : record)}]
   const params = {threadId,input,environments:[],...(effort && {effort})}
   let validate
   const schema = named ? settings.methods[item.method].outputSchema : item.outputSchema
@@ -80,7 +97,10 @@ function turnRequest(threadId,item,settings,effort,persistent) {
     if (typeof schema === 'object') ajv.removeSchema(schema)
     // A root-relative reference must keep its original schema resource. Give
     // these schemas to the model as instructions and validate locally.
-    if (hasSchemaReferences(schema)) {
+    if (respondViaTool) {
+      input.push({type:'text',text:'Call respondToMethod with a result matching this JSON Schema, or an error: '+
+        JSON.stringify(schema)})
+    } else if (hasSchemaReferences(schema)) {
       if (!named) input.push({type:'text',text:schemaInstructions(schema)})
     } else {
       params.outputSchema = {type:'object',properties:{result:schema},required:['result'],additionalProperties:false}
@@ -122,6 +142,7 @@ class Worker {
   #threadId
   #hasTurns = false
   #turnItem
+  #methodResponse
   #pendingChat = []
   #started = false
   #outgoing = new Map()
@@ -153,6 +174,27 @@ class Worker {
   }
 
   async #tool({tool,namespace,arguments:params}) {
+    if (tool===sessionSubscriptionsTool.name && namespace==null && this.subscriptions) {
+      if (!this.#active || this.#stopping || this.#cancelled===this.#active.id || !params ||
+          Buffer.byteLength(JSON.stringify(params))>64*1024) throw Error('Invalid session subscription request')
+      const result=await this.subscriptions(params)
+      return {success:true,contentItems:[{type:'inputText',text:JSON.stringify(result)}]}
+    }
+    if (tool===respondToMethodTool.name && namespace==null && this.job.instanceId) {
+      const response=this.#methodResponse
+      if (!response || this.#stopping || this.#cancelled===this.#active?.id || response.reply)
+        throw Error('There is no method awaiting a response')
+      if (!params || typeof params!=='object' || Array.isArray(params) || Object.keys(params).length!==1)
+        throw Error('Supply a result or an error')
+      if (Object.hasOwn(params,'result')) {
+        if (Buffer.byteLength(JSON.stringify(params.result))>1024*1024 || response.validate && !response.validate(params.result))
+          throw Error('Result does not match the output schema')
+      } else if (typeof params.error!=='string' || !params.error || params.error.length>4096) {
+        throw Error('Expected an error message')
+      }
+      response.reply=params
+      return {success:true,contentItems:[{type:'inputText',text:'Method response recorded.'}]}
+    }
     const saveImage = tool === saveGeneratedImageTool.name
     const method = saveImage ? 'files.saveGeneratedImage' : toolMethods.get(tool)
     if (!method || namespace != null || this.#stopping || !this.#active || this.#cancelled === this.#active.id ||
@@ -193,6 +235,13 @@ class Worker {
   }
 
   publish(event,data,includeSelf = false) {
+    if (this.job.instanceId) {
+      const name=sessionEvents.get(event)
+      if (name && this.persistent && !this.#stopping) this.emit('appEvent',{
+        instanceId:this.job.instanceId,event:name,includeSelf,data:{...data,session:this.job.sessionKey},
+      })
+      return
+    }
     if (this.persistent && !this.#stopping)
       this.emit('request',{workerId:this.job.id,id:randomUUID(),method:'publish',params:{event,data,...(!includeSelf && {to:['!.',true]})}})
   }
@@ -208,7 +257,7 @@ class Worker {
     const sender = sessionSender(item)
     try {
       if (this.persistent && !this.#stopping && this.#turnItem?.id === expectedWorkId &&
-          sender !== undefined && sender === sessionSender(this.#turnItem)) {
+          (this.job.instanceId || sender !== undefined && sender === sessionSender(this.#turnItem))) {
         const {params} = turnRequest(this.#threadId,item,this.job.settings,undefined,true)
         result = await this.#client.steer(params.input)
         if (result) {
@@ -220,9 +269,11 @@ class Worker {
       // A lost acknowledgement may already have changed the model input.
       // Worker exit tells the controller to retire this ambiguous delivery.
       this.stop('Could not confirm Codex steering')
+      if (this.job.instanceId) throw Error('Could not confirm Codex steering')
       return
     }
     this.emit('steered',{id:item.id,workerId:this.job.id,result})
+    return result
   }
 
   #startCompaction() {
@@ -294,6 +345,11 @@ class Worker {
     throw Error('Unknown chat query')
   }
 
+  async waitForMaintenance() {
+    await this.#compacting
+    await this.#resetting
+  }
+
   async query(item) {
     const fields = {id:item.id,workerId:this.job.id}
     try { this.emit('reply',{...fields,result:await this.read(item)}) }
@@ -309,6 +365,11 @@ class Worker {
     } catch (error) {
       if (!this.#stopping) this.emit('reply',{...fields,error:{message:error.message}})
     }
+  }
+
+  interruptActive() {
+    if (!this.persistent || this.#stopping || !this.#client || !this.#turnItem) throw Error('No active Codex turn')
+    return this.#client.interrupt()
   }
 
   #interrupt() {
@@ -394,7 +455,9 @@ class Worker {
         usageSeedThread = stored
         const response = stored
           ? await client.rpc('thread/resume',{...launch,threadId:stored,excludeTurns:true})
-          : await client.rpc('thread/start',{...launch,ephemeral:!this.persistent,dynamicTools:executorTools(imagegen)})
+          : await client.rpc('thread/start',{...launch,ephemeral:!this.persistent,dynamicTools:[
+            ...executorTools(imagegen),...(this.persistent && this.job.instanceId ? sessionTools : []),
+          ]})
         const threadId = response.thread?.id
         if (!threadId || typeof threadId !== 'string' || (stored && threadId !== stored))
           throw Error('Invalid Codex thread identity')
@@ -472,7 +535,12 @@ class Worker {
             throw Error('No active Codex turn')
           } else if (this.#cancelled !== item.id) {
             const {model,effort}=executionModel()
-            const {params:request,validate} = turnRequest(this.#threadId,item,settings,effort,this.persistent)
+            const methodTool=!!(this.job.instanceId && this.persistent && item.method)
+            const {params:request,validate} = turnRequest(this.#threadId,item,settings,effort,this.persistent,methodTool)
+            if (methodTool) {
+              this.#methodResponse={validate}
+              if (!validate) request.input.push({type:'text',text:respondToMethodTool.description})
+            }
             if (this.persistent && model) request.model=model
             if (spec.environment) {
               request.environments=[{environmentId:'app',cwd:appCwd}]
@@ -489,7 +557,7 @@ class Worker {
                 this.publish('agent.session.updated',{previous:null,current:this.#session})
               }
               if (this.persistent) this.accepted(item)
-            }).catch(error => {
+            },this.cliOutput).catch(error => {
               // An absent acknowledgement leaves the remote turn's state unknown.
               // Retiring the worker prevents a second turn entering that thread.
               this.stop(error.message)
@@ -500,7 +568,17 @@ class Worker {
             if (this.persistent) this.#hasTurns = true
             if (this.#cancelled !== item.id && !this.#stopping) {
               if (record.status !== 'completed' && !(this.persistent && !item.method && record.status === 'interrupted')) throw Error('Codex turn did not complete (' + record.status + ')')
-              if (item.method) this.emit('reply',{...fields,result:resultOf(record.text,validate)})
+              if (methodTool) {
+                const reply=this.#methodResponse.reply
+                if (!reply) throw Error('Agent did not respond to the method call')
+                if (Object.hasOwn(reply,'error')) throw Error(reply.error)
+                this.emit('reply',{...fields,result:reply.result})
+              } else if (item.streamMode) {
+                const text=resultOf(record.text)
+                // Older app-servers may identify final output only on completion.
+                if (!record.written || text.startsWith(record.written))
+                  this.cliOutput?.(text.slice(record.written?.length ?? 0))
+              } else if (item.method) this.emit('reply',{...fields,result:resultOf(record.text,validate)})
             }
           }
         } catch (error) {
@@ -521,6 +599,7 @@ class Worker {
           clearTimeout(this.#cancelTimer)
           this.#cancelTimer = undefined
           this.#active = undefined
+          this.#methodResponse = undefined
           this.#cancelled = undefined
         }
         await this.#resetGate?.promise
@@ -549,18 +628,143 @@ class Worker {
 
 export class RunnerHost {
   #workers = new Map()
+  #instances = new Map()
+  #leases = new Map()
   #closing = false
 
-  constructor(config,prepare,emit,usage,models) {
+  constructor(config,prepare,emit,usage,models,instanceServices) {
     this.usage=usage
     this.models=models
     this.config = config
     this.prepare = prepare
     this.emit = emit
+    this.instanceServices=instanceServices
+  }
+
+  async #instanceCallback(type,data) {
+    const request=Promise.withResolvers()
+    this.#leases.set(data.id,request)
+    const timer=setTimeout(()=>request.reject(Error('APP instance callback timed out')),5000)
+    try {
+      this.emit(type,data)
+      return await request.promise
+    } finally { clearTimeout(timer); this.#leases.delete(data.id) }
+  }
+
+  async #lease(job,callId) {
+    if (this.instanceServices.reserve) return this.instanceServices.reserve(job)
+    return this.#instanceCallback('instanceExecutor',{appId:job.appId,id:job.id,instanceId:job.instanceId,cwd:job.settings.cwd,callId})
+  }
+
+  #ownedWorker(meta,session,input,settings,standby=false,cliOutput) {
+    const id=randomUUID()
+    const {appId,instanceId,profileId,profileAuthId,profileMcpChain}=meta
+    const job={...input,appId,id,instanceId,profileId,profileAuthId,profileMcpChain,
+      profileMcpPolicy:profileMcpChain?.[0]?.policy,profileMcpNetwork:profileMcpChain?.[0]?.policy.network,
+      sessionKey:session,settings,mode:session===undefined ? 'oneShot' : 'persistent',holdFirst:true,
+    }
+    const ready=Promise.withResolvers()
+    ready.promise.catch(()=>{})
+    let response,issue
+    let completed=false
+    let stopped=false
+    const worker=new Worker(job,(event,payload)=>{
+      if (event==='started') ready.resolve()
+      else if (event==='reply') response=payload
+      else if (event==='written') { completed=true; worker.stop() }
+      else if (event==='exit') { issue=payload.issue; this.emit(event,payload) }
+      else if (event!=='steered') this.emit(event,payload)
+    },this.usage,this.models)
+    worker.cliOutput=cliOutput
+    if (session!==undefined && !standby)
+      worker.subscriptions=params=>this.#instances.get(appId).editSubscriptions(session,params)
+    const done=(async()=>{
+      const permissions=await this.#lease(job,input?.method ? input.id : undefined)
+      Object.assign(job,permissions)
+      if (stopped) {
+        this.emit('exit',{appId,id})
+        throw Error('Executor stopped during setup')
+      }
+      this.#workers.set(id,worker)
+      await worker.run(this.config,this.prepare)
+      if (standby && stopped && !issue) return
+      if (!completed) throw Error(issue ?? 'Codex worker stopped before the turn completed')
+      if (response?.error) throw Error(response.error.message)
+      return response?.result
+    })()
+    // Keep a handler on the preparation task while requests await readiness.
+    void done.then(()=>ready.reject(Error('Executor completed')),error=>ready.reject(error)).finally(()=>{
+      if (this.#workers.get(id)===worker) this.#workers.delete(id)
+    })
+    if (!standby) void ready.promise.then(()=>worker.deliver(input),()=>{})
+    worker.done=done.catch(()=>{})
+    return {
+      id,done,ready:ready.promise,steer:item=>worker.steer(item,input?.id),
+      interrupt:()=>worker.interruptActive(),
+      retiring:()=>completed || stopped,
+      query:async item=>{
+        await ready.promise
+        const result=await worker.read(item)
+        if (standby) await worker.waitForMaintenance()
+        return result
+      },
+      stop:async()=>{stopped=true; worker.stop(); await done.catch(()=>{})},
+    }
+  }
+
+  async instanceRequest(operation,data) {
+    if (!this.instanceServices || this.#closing) throw Error('Agent instance unavailable')
+    const {appId,configuration,input}=data
+    if (operation==='configure') {
+      if (this.#instances.has(appId) || !data.profileId) throw Error('Agent instance requires an assigned profile')
+      const queue=await this.instanceServices.openQueue(appId,configuration.settings)
+      try {
+        const services={...this.instanceServices,run:(task,settings,output)=>this.#ownedWorker(data,task.session,task.item,settings,false,output),
+          querySession:async(session,settings)=>{
+            const worker=this.#ownedWorker(data,session,undefined,settings,true)
+            await worker.ready
+            return worker
+          },
+          emit:(event,payload)=>this.emit('appEvent',{appId,instanceId:data.instanceId,event,data:payload}),
+          deleteSession:session=>this.instanceServices.deleteSession(appId,session),
+          replaceSelectors:(session,selectors)=>this.instanceServices.replaceSelectors ?
+            this.instanceServices.replaceSelectors(session,selectors) :
+            this.#instanceCallback('instanceSelectors',{id:randomUUID(),appId,instanceId:data.instanceId,session,selectors}),
+        }
+        this.#instances.set(appId,new CodexInstance(configuration,queue,services))
+        return {resume:true}
+      } catch (error) { queue.close(); throw error }
+    }
+    const instance=this.#instances.get(appId)
+    if (operation==='stop') {
+      if (!instance) return {}
+      try { await instance.close(data.discardPending===true) }
+      finally { this.#instances.delete(appId) }
+      return {}
+    }
+    if (!instance) throw Error('Unknown agent instance')
+    if (operation==='resume') return instance.resume()
+    if (operation==='restart') return instance.restart(configuration)
+    if (operation==='update') return instance.update(configuration)
+    if (operation==='state') return instance.state()
+    if (operation==='openPipe') return instance.openPipe(input,data.deadline)
+    if (operation==='readPipe') return instance.readPipe(data.id)
+    if (operation==='writePipe') return instance.writePipe(data.id,data.chunk)
+    if (operation==='closePipe') { instance.closePipe(data.id); return {} }
+    if (operation==='event') return instance.event(input)
+    if (operation==='call') return instance.call(input,data.deadline)
+    if (operation==='cancel') { instance.cancel(data.id); return {} }
+    throw Error('Unknown agent instance operation')
   }
 
   receive(message) {
     const {type,job,id} = message
+    if (type==='instanceExecutorReply') {
+      const lease=this.#leases.get(id)
+      if (message.error!==undefined) lease?.reject(Error(message.error))
+      else lease?.resolve(message.result)
+      return
+    }
     if (type === 'dispatch') {
       const conflict = job.mode === 'persistent' && [...this.#workers.values()].some(w => w.persistent && w.job.appId === job.appId)
       if (this.#closing || this.#workers.has(job.id) || conflict) {
@@ -588,6 +792,9 @@ export class RunnerHost {
 
   async close() {
     this.#closing = true
+    for (const lease of this.#leases.values()) lease.reject(Error('Runner stopped'))
+    await Promise.allSettled([...this.#instances.values()].map(instance=>instance.close()))
+    this.#instances.clear()
     const workers = [...this.#workers.values()]
     for (const worker of workers) worker.stop()
     await Promise.all(workers.map(worker => worker.done))

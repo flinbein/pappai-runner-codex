@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { once, EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+import { RunnerHost } from '../src/host.mjs'
+import { InstanceQueue } from '../src/instance-queue.mjs'
+
+const fixture=fileURLToPath(new URL('./fixtures/app-server.mjs',import.meta.url))
+
+async function setup(t,settings) {
+  const dir=await mkdtemp(join(tmpdir(),'codex-named-'))
+  const log=join(dir,'native.jsonl')
+  const events=new EventEmitter()
+  const published=[]
+  const selectors=new Map()
+  const host=new RunnerHost({},async (_config,job)=>{
+    const cwd=job.sessionKey ? join(dir,job.sessionKey) : dir
+    await mkdir(cwd,{recursive:true})
+    return {executable:process.execPath,args:[fixture,log],cwd,env:{},
+      threadParams:{cwd},stateFile:join(cwd,'thread.json'),cleanup:async()=>{}}
+  },(type,payload)=>{
+    if (type==='appEvent') { published.push(payload); events.emit('published') }
+  },undefined,undefined,{
+    openQueue:async()=>new InstanceQueue(join(dir,'queue.sqlite'),settings),
+    reserve:async()=>({}),
+    replaceSelectors:async(session,change)=>{ if (change) selectors.set(session,change); else selectors.delete(session) },
+    deleteSession:async name=>rm(join(dir,name),{recursive:true,force:true}),
+    cwd:(_dir,path)=>path ?? '/workspace',
+    pattern:({parameters})=>pattern=>typeof pattern==='string' ? pattern :
+      pattern.select.slice(1).split('/').reduce((value,key)=>value[key],parameters),
+  })
+  t.after(async()=>{ await host.close(); await rm(dir,{recursive:true,force:true}) })
+  const request=(operation,data={})=>host.instanceRequest(operation,{appId:'app',...data})
+  const call=(method,data)=>request('call',{input:{id:randomUUID(),from:'caller',method,data,
+    outputSchema:settings.features?.[method]?.schema?.output},deadline:Date.now()+5000})
+  await request('configure',{instanceId:'binding',profileId:'profile',configuration:{settings,options:{}}})
+  await request('resume')
+  const wait=async(event,predicate)=>{
+    const signal=AbortSignal.timeout(6000)
+    for (;;) {
+      const found=published.find(item=>item.event===event && predicate(item.data))
+      if (found) return found.data
+      await once(events,'published',{signal})
+    }
+  }
+  const waitUntilSettled=async active=>{
+    const deadline=Date.now()+6000
+    while ((await request('state')).active!==active) {
+      if (Date.now()>=deadline) throw Error('Agent workers did not settle')
+      await new Promise(resolve=>setTimeout(resolve,10))
+    }
+  }
+  return {call,request,wait,waitUntilSettled,selectors,
+    log:async()=> (await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line))}
+}
+
+test('named chats run independently, accept event triggers, resume history and delete a session',async t=>{
+  const {call,request,wait,waitUntilSettled,log}=await setup(t,{
+    cwd:'/workspace',maxConcurrentTurns:2,
+    triggers:[{events:'incoming',session:{from:'parameters',select:'/data/chat'}}],
+  })
+  assert.equal((await call('agent.session.sendMessage',{session:'alice',input:'hold'})).accepted,true)
+  await wait('agent.session.status.updated',data=>data.status==='working' && data.session==='alice')
+  await request('event',{input:{id:'event',from:'app',event:'incoming',data:{chat:'bob'}}})
+  await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='bob')
+  await waitUntilSettled(1)
+  assert.deepEqual(await call('agent.session.list',{}),{sessions:['alice','bob']})
+  assert.equal((await call('agent.session.status.get',{session:'alice'})).status,'working')
+  const {messages}=await call('agent.session.getHistory',{session:'bob'})
+  assert.equal(messages.at(-1).text,'world')
+  assert.equal((await log()).filter(entry=>entry.method==='thread/start').length,2)
+  assert.equal((await log()).filter(entry=>entry.method==='thread/resume').length,1)
+  assert.deepEqual(await call('agent.session.delete',{session:'alice'}),{accepted:true})
+  assert.deepEqual(await call('agent.session.list',{}),{sessions:['bob']})
+})
+
+test('one-shot and session methods use different response paths',async t=>{
+  const feature={type:'method',version:'1',schema:{output:{type:'integer'}}}
+  const {call,log}=await setup(t,{features:{build:feature,send:feature},
+    triggers:[{method:'build',run:{}},{method:'send',session:'work'}],
+  })
+  assert.equal(await call('build','draft'),7)
+  assert.equal(await call('send',{tool:'respondToMethod',params:{result:11}}),11)
+  await assert.rejects(call('send','forgot the tool'),/did not respond/)
+  const starts=(await log()).filter(entry=>entry.method==='turn/start')
+  assert.ok(starts[0].params.outputSchema)
+  assert.equal(starts[1].params.outputSchema,undefined)
+})
+
+test('a session can replace its own subscriptions and keep them through restart',async t=>{
+  const settings={subscriptions:{baseline:{events:'updated'}}}
+  const {request,call,wait,waitUntilSettled,selectors,log}=await setup(t,settings)
+  await call('agent.session.sendMessage',{session:'alice',input:'install-filters'})
+  await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='alice')
+  await waitUntilSettled(0)
+  assert.deepEqual(selectors.get('alice'),{mine:'~'})
+  await call('agent.session.sendMessage',{session:'bob',input:'hello'})
+  await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='bob')
+  await waitUntilSettled(0)
+  await request('restart',{configuration:{settings,options:{}}})
+  const event={id:'event',from:'~',event:'updated',data:123,
+    subscriptionMatches:[JSON.stringify(['session','alice','mine'])]}
+  await request('event',{input:event})
+  await waitUntilSettled(0)
+  const records=(await log()).filter(entry=>entry.method==='turn/start')
+    .map(entry=>JSON.parse(entry.params.input[0].text)).filter(entry=>entry.event==='updated')
+  assert.deepEqual(records.map(record=>record.subscriptionIds[0]).sort(),['baseline','mine'])
+})
+
+test('one-shot CLI methods wait for EOF and preserve final output on error',async t=>{
+  const {request,log}=await setup(t,{
+    features:{shell:{type:'method',version:'1',pipe:true}},
+    triggers:[{method:'shell',run:{}}],
+  })
+  for (const [data,code] of [['success',0],['fail',1]]) {
+    const id=randomUUID()
+    await request('openPipe',{input:{id,from:'caller',method:'shell',streamMode:'pipe',data},deadline:Date.now()+5000})
+    assert.deepEqual(await request('readPipe',{id}),{started:true,frames:[]})
+    const bytes=Buffer.from('Привет')
+    for (const part of [bytes.subarray(0,1),bytes.subarray(1)])
+      await request('writePipe',{id,chunk:part.toString('base64')})
+    await request('writePipe',{id})
+    const frames=[]
+    for (;;) {
+      const batch=await request('readPipe',{id})
+      frames.push(...batch.frames)
+      if (batch.code!==undefined) { assert.equal(batch.code,code); break }
+    }
+    const asText=kind=>Buffer.concat(frames.filter(frame=>frame.kind===kind).map(frame=>Buffer.from(frame.data,'base64'))).toString()
+    assert.equal(asText(1),JSON.stringify([data,'Привет'])+(code ? '' : '!'))
+    assert.equal(Boolean(asText(2)),Boolean(code))
+    await request('closePipe',{id})
+  }
+  assert.ok((await log()).filter(entry=>entry.method==='turn/start').every(entry=>!entry.params.outputSchema))
+})

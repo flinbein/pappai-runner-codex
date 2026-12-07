@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { rotateProfile, trustedDistribution } from './policy.mjs';
 import { sessionAuth } from './session-auth.mjs';
 import { openModelGateway } from './terminal-gateway.mjs';
-import { selectProfileMcp } from './http-mcp.mjs';
+import { selectProfileMcp, selectProfileMcpChain } from './http-mcp.mjs';
 import { mcpClient, openMcpBroker, stdioConfig } from './mcp-broker.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -21,7 +21,7 @@ export class ProfileTerminals {
   }
 
   async prepare(data) {
-    if (this.#closing || !data || Object.keys(data).some(key=>!['node','user','session','admin','mcp','mcpPolicy'].includes(key)) ||
+    if (this.#closing || !data || Object.keys(data).some(key=>!['node','user','session','admin','mcp','mcpPolicy','profileAuthId','profileMcpChain'].includes(key)) ||
         ![data.node,data.user,data.session].every(id => typeof id === 'string' && uuid.test(id)) ||
         typeof data.admin !== 'boolean' || this.#sessions.has(data.session)) throw Error('Invalid PROFILE terminal session');
     const stop = new AbortController();
@@ -37,7 +37,7 @@ export class ProfileTerminals {
       const binary = await this.installation.executable();
       const config = {...this.config,codexExecutablePath:binary};
       const {codeModeHost} = await trustedDistribution(binary);
-      const auth = await sessionAuth(config,data.node,rotateProfile);
+      const auth = await sessionAuth(config,data.profileAuthId ?? data.node,rotateProfile);
       await mkdir(root,{recursive:true,mode:0o700});
       const info = await lstat(root);
       if (!info.isDirectory() || await realpath(root) !== root || (info.mode & 0o077) || info.uid !== process.geteuid()) {
@@ -50,8 +50,10 @@ export class ProfileTerminals {
       stop.signal.throwIfAborted();
       if (!data.mcpPolicy) return {binary,bootstrap,socket,codeModeHost};
       const {pappai=true,...choices}=data.mcp ?? {};
-      const selected=await selectProfileMcp(config,data.node,Object.keys(choices).filter(name=>choices[name]===true));
-      if (!data.mcpPolicy.network && [...selected.values()].some(entry=>entry.transport==='http'))
+      const names=Object.keys(choices).filter(name=>choices[name]===true);
+      const selected=data.profileMcpChain ? await selectProfileMcpChain(config,data.profileMcpChain,names)
+        : await selectProfileMcp(config,data.node,names);
+      if ([...selected.values()].some(entry=>entry.transport==='http' && (entry.brokerPolicy ?? data.mcpPolicy).network!==true))
         throw Error('Profile MCP network access denied');
       const servers=[...selected].map(([name,value])=>({name,transport:value.transport,
         startup_timeout_sec:value.startup_timeout_sec,tool_timeout_sec:value.tool_timeout_sec}));

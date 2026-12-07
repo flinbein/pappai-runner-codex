@@ -9,7 +9,8 @@ import { pathToFileURL } from 'node:url'
 import { dynamicTools, executorTools, saveGeneratedImageTool } from '../src/tools.mjs'
 
 const retired=['pappai_shell',...['open','read','write','close_input','resize','cancel'].map(name=>'pappai_stream_'+name)]
-const workspaceNames = new Set(['pappai_dir',...retired,...dynamicTools.map(tool => tool.name),saveGeneratedImageTool.name])
+const sessionTools=['respondToMethod','sessionSubscriptions']
+const workspaceNames = new Set(['pappai_dir',...retired,...dynamicTools.map(tool => tool.name),saveGeneratedImageTool.name,...sessionTools])
 
 function updatedCatalog(tools,desired) {
   const base = tools?.find(tool => !tool.namespace && ['pappai_dir','pappai_discover'].includes(tool.name))
@@ -52,9 +53,10 @@ async function upgradeRollout(file,desired) {
   return 1
 }
 
-export async function upgradeThreadTools(state,imagegen=false) {
-  const desired = executorTools(imagegen)
-  const removed = imagegen ? retired : [...retired,saveGeneratedImageTool.name]
+export async function upgradeThreadTools(state,imagegen=false,extraTools=[]) {
+  const desired = [...executorTools(imagegen),...extraTools]
+  const removed = [...retired,...(!imagegen ? [saveGeneratedImageTool.name] : []),
+    ...sessionTools.filter(name=>!extraTools.some(tool=>tool.name===name))]
   const sessions = join(state,'sessions')
   let updated = 0
   for (const item of await readdir(sessions,{recursive:true,withFileTypes:true})) {
