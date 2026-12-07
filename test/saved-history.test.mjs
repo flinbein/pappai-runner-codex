@@ -10,7 +10,7 @@ const threadId='019b9c9b-0b19-7013-bf31-10b234510000'
 const answerId='codex:["turn","answer"]'
 const relativeRollout=`2026/12/07/rollout-2026-12-07T10-30-00-${threadId}.jsonl`
 
-async function fixture(t,{mode='paginated',historyBase,lag=0,reset=false,archived=false}={}) {
+async function fixture(t,{mode='paginated',historyBase,lag=0,reset=false,archived=false,checkpointOrdinal=38,legacyItemTypes=false}={}) {
   const dir=await mkdtemp(join(tmpdir(),'codex-saved-history-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
   const sqlite=join(dir,'sqlite')
@@ -32,9 +32,10 @@ async function fixture(t,{mode='paginated',historyBase,lag=0,reset=false,archive
       next_rollout_ordinal INTEGER);
       CREATE TABLE thread_items(thread_id TEXT, turn_id TEXT, rollout_ordinal INTEGER, item_type TEXT, item_json TEXT,
       PRIMARY KEY(thread_id,rollout_ordinal));`)
-    index.prepare('INSERT INTO thread_history_projection_state VALUES (?,?,?)').run(threadId,Buffer.byteLength(rollout)-lag,38)
+    index.prepare('INSERT INTO thread_history_projection_state VALUES (?,?,?)')
+      .run(threadId,Buffer.byteLength(rollout)-lag,checkpointOrdinal)
     const add=(ordinal,item)=>index.prepare('INSERT INTO thread_items VALUES (?,?,?,?,?)')
-      .run(threadId,'turn',ordinal,item.type,JSON.stringify(item))
+      .run(threadId,'turn',ordinal,legacyItemTypes ? '' : item.type,JSON.stringify(item))
     add(1,{id:'user',type:'userMessage',content:[{type:'text',text:JSON.stringify({event:'$.session.message',messageId:'pappai-message',
       data:{sender:'alice',input:'hello'}})}]})
     for (let ordinal=2;ordinal<36;ordinal++)
@@ -60,8 +61,16 @@ test('defers to the worker when the saved index cannot be trusted',async t=>{
   for (const [label,options,settings] of [
     ['projection is behind the rollout',{lag:1}], ['reset is pending',{reset:true}], ['legacy history',{mode:'legacy'}],
     ['inherited history',{historyBase:{thread_id:threadId,end_ordinal_exclusive:2}}], ['archived thread',{archived:true}],
+    ['projection ordinal is zero',{checkpointOrdinal:0}], ['projection ordinal is negative',{checkpointOrdinal:-1}],
     ['worker must enforce a size limit',{}, {maxSessionBytes:1}],
   ]) await t.test(label,async t=>assert.equal(await readSavedHistory(await fixture(t,options),{},settings),undefined))
+})
+
+test('reads messages from projections that did not populate the item type column',async t=>{
+  const dir=await fixture(t,{legacyItemTypes:true})
+  assert.deepEqual(await readSavedHistory(dir,{limit:1}),{
+    messages:[{id:answerId,role:'assistant',text:'world'}],hasMoreBefore:true,hasMoreAfter:false,
+  })
 })
 
 test('a missing index does not produce an empty chat',async t=>{

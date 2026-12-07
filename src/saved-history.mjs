@@ -62,10 +62,12 @@ export async function readSavedHistory(directory,data,{maxSessionBytes}={}) {
     try {
       const projection=index.prepare(`SELECT next_rollout_byte_offset, next_rollout_ordinal
         FROM thread_history_projection_state WHERE thread_id=?`).get(threadId)
-      if (projection?.next_rollout_byte_offset!==size || !Number.isSafeInteger(projection.next_rollout_ordinal)) return
+      if (projection?.next_rollout_byte_offset!==size || !Number.isSafeInteger(projection.next_rollout_ordinal) ||
+          projection.next_rollout_ordinal<=0) return
+      // Older projections can keep the type only in the item JSON.
       const item=index.prepare(`SELECT turn_id, item_json, rollout_ordinal FROM thread_items
         WHERE thread_id=? AND rollout_ordinal>=1 AND rollout_ordinal<?
-        AND item_type IN ('userMessage','agentMessage') ORDER BY rollout_ordinal DESC LIMIT ?`)
+        AND item_type IN ('','userMessage','agentMessage') ORDER BY rollout_ordinal DESC LIMIT ?`)
       // Reuse the live path's filtering, message IDs, truncation and cursor behavior.
       const client={rpc:async (_method,{limit,cursor=projection.next_rollout_ordinal})=>{
         const rows=item.all(threadId,cursor,limit)
