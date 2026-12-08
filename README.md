@@ -91,6 +91,8 @@ To authorize administrative chat requests, list the trusted USER node IDs in the
 
 Named-session history for an idle agent can be served without starting Codex. The runner reads the local history index when it covers the saved standalone rollout. Legacy, inherited, incomplete or unreadable history uses the standard Codex worker path. The current worker continues to serve active sessions and their accepted input.
 
+The APP caches session metadata and the last context measurement per named session. When a session has no running worker and its cache is cold, the first session or context read starts one temporary Codex worker and seeds both cached values. Concurrent reads for that session share this initialization; later reads use the APP cache. `agent.session.updated`, `agent.session.context.updated` and session clearing keep the cache current.
+
 `agent.status.get({})` returns `{"status":"idle"}` or `{"status":"working"}` with the current message sender when available. Both history and status can be read during a turn. Subscribe to `agent.status.updated` for status changes and `agent.historyChanged` to refresh history. Call `agent.interrupt({})` during an active turn to interrupt it. The runner supplies these methods and events for persistent configurations.
 
 ## Manifest templates

@@ -11,6 +11,7 @@ addFormats(ajv)
 const validSubscriptions=ajv.compile(runtimeSubscriptionsSchema)
 const emptyHistory={messages:[],hasMoreBefore:false,hasMoreAfter:false}
 const launchKeys=['cwd','model','effort','instructions','env','imagegen']
+const snapshotFields=new Map([['agent.session.get','session'],['agent.context.get','context']])
 
 function nameMatches(pattern,name) {
   const mask=pattern.split('.'), parts=name.split('.')
@@ -48,6 +49,7 @@ export class CodexInstance {
   #running=new Map()
   #calls=new Map()
   #queries=new Map()
+  #snapshots=new Map()
   #deleting=new Set()
   #deletingAll=false
   #ready=false
@@ -95,6 +97,37 @@ export class CodexInstance {
   state() {
     const ids=[...this.#running.values()].map(worker=>worker.id)
     return {active:ids.length,ids,queued:this.queue.state().queued,restarting:this.#restarting}
+  }
+
+  observe(event) {
+    const {event:name,data}=event ?? {}
+    const session=data?.session
+    if (typeof session!=='string') return
+    if (name==='agent.session.deleted') { this.#snapshots.delete(session); return }
+    const snapshot=this.#snapshots.get(session) ?? {}
+    if (name==='agent.session.updated') {
+      snapshot.session=data.current
+      if (data.current===null) snapshot.context=null
+    } else if (name==='agent.session.cleared') {
+      snapshot.session=null
+      snapshot.context=null
+    } else if (name==='agent.session.context.updated') snapshot.context=data.current
+    else return
+    this.#snapshots.set(session,snapshot)
+  }
+
+  #rememberSnapshot(session,snapshot) {
+    if (!snapshot || typeof snapshot!=='object') return
+    const current=this.#snapshots.get(session) ?? {}
+    if (Object.hasOwn(snapshot,'session')) current.session=snapshot.session
+    if (Object.hasOwn(snapshot,'context')) current.context=snapshot.context
+    this.#snapshots.set(session,current)
+  }
+
+  #cachedQuery(session,method) {
+    const field=snapshotFields.get(method)
+    const snapshot=field && this.#snapshots.get(session)
+    return snapshot && Object.hasOwn(snapshot,field) ? {hit:true,value:snapshot[field]} : {hit:false}
   }
 
   update(desired) {
@@ -274,8 +307,19 @@ export class CodexInstance {
       return null
     }
     if (legacy==='agent.session.clear') this.queue.clearInterrupted(session)
+    let cached=this.#cachedQuery(session,legacy)
+    if (cached.hit) return cached.value
     if (running && !running.retiring()) {
-      try { return await running.query({...item,method:legacy}) }
+      try {
+        this.#rememberSnapshot(session,running.snapshot?.())
+        cached=this.#cachedQuery(session,legacy)
+        if (cached.hit) return cached.value
+        const result=await running.query({...item,method:legacy})
+        this.#rememberSnapshot(session,running.snapshot?.())
+        const field=snapshotFields.get(legacy)
+        if (field) this.#rememberSnapshot(session,{[field]:result})
+        return result
+      }
       catch (error) {
         if (!running.retiring()) throw error
       }
@@ -283,12 +327,20 @@ export class CodexInstance {
     const previous=this.#queries.get(session)
     const query=Promise.resolve(previous).catch(()=>{}).then(async ()=>{
       await running?.settled
+      cached=this.#cachedQuery(session,legacy)
+      if (cached.hit) return cached.value
       if (legacy==='agent.getHistory') {
         const page=await this.services.readSavedHistory?.(session,item.data,this.settings)
         if (page!==undefined) return page
       }
       const worker=await this.services.querySession(session,this.#launch(item))
-      try { return await worker.query({...item,method:legacy}) }
+      try {
+        this.#rememberSnapshot(session,worker.snapshot?.())
+        const result=await worker.query({...item,method:legacy})
+        const field=snapshotFields.get(legacy)
+        if (field) this.#rememberSnapshot(session,{[field]:result})
+        return result
+      }
       finally { await worker.stop() }
     })
     this.#queries.set(session,query)
@@ -320,6 +372,7 @@ export class CodexInstance {
       }
       this.#sessionSubscriptions.delete(session)
       await this.services.replaceSelectors?.(session,null)
+      this.#snapshots.delete(session)
       this.services.emit('agent.session.deleted',{session})
     } finally { this.#deleting.delete(session); this.#pump() }
   }

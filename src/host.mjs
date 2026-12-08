@@ -317,6 +317,10 @@ class Worker {
     return this.#sessionResetError ? {...snapshot,resetError:this.#sessionResetError} : snapshot
   }
 
+  snapshot() {
+    return {session:this.#sessionInfo(),...(this.#context && {context:this.#context.current})}
+  }
+
   #requestSessionReset() {
     if (this.#saved || this.#turnItem) {
       this.#resetGate ??= Promise.withResolvers()
@@ -676,7 +680,10 @@ export class RunnerHost {
       else if (event==='reply') response=payload
       else if (event==='written') { completed=true; worker.stop() }
       else if (event==='exit') { issue=payload.issue; this.emit(event,payload) }
-      else if (event!=='steered') this.emit(event,payload)
+      else if (event!=='steered') {
+        if (event==='appEvent') this.#instances.get(appId)?.observe(payload)
+        this.emit(event,payload)
+      }
     },this.usage,this.models)
     worker.cliOutput=cliOutput
     if (session!==undefined && !standby)
@@ -711,6 +718,7 @@ export class RunnerHost {
         if (standby) await worker.waitForMaintenance()
         return result
       },
+      snapshot:()=>worker.snapshot(),
       stop:async()=>{stopped=true; worker.stop(); await done.catch(()=>{})},
     }
   }
