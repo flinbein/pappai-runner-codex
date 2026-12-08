@@ -19,6 +19,14 @@ export const usageMethods = {
     schema:{input:object({}),output:object({})}},
 }
 
+export const usageUpdated = {type:'event',version:'1',description:'APP token usage changed.',
+  doc:'Both values include the current accounting period. Clearing usage starts a new period and emits the prior and current values.',
+  schema:{data:object({previous:object({since:{type:'string',format:'date-time'},tokens:object({
+    input:counter,output:counter,total:counter,cacheReadInput:counter,reasoningOutput:counter,
+  })}),current:object({since:{type:'string',format:'date-time'},tokens:object({
+    input:counter,output:counter,total:counter,cacheReadInput:counter,reasoningOutput:counter,
+  })})})}};
+
 const combine = (left,right,sign=1) => Object.fromEntries(keys.map(key=>[key,left[key]+sign*right[key]]))
 function readNative(total) {
   const tokens = {input:total?.inputTokens,output:total?.outputTokens,cacheReadInput:total?.cachedInputTokens,
@@ -31,8 +39,9 @@ function readNative(total) {
 export class UsageStore {
   #db
 
-  constructor(directory) {
+  constructor(directory,publish=()=>{}) {
     this.directory=directory
+    this.publish=publish
   }
 
   #open(existingOnly=false) {
@@ -75,8 +84,10 @@ export class UsageStore {
   }
 
   clear(app) {
-    this.#row(app)
+    const previous=this.get(app)
     this.#open().prepare('UPDATE app_usage SET since=?,baseline=total WHERE app=?').run(new Date().toISOString(),app)
+    const current=this.get(app)
+    this.publish({appId:app,event:'agent.usage.updated',data:{previous,current}})
     return {}
   }
 
@@ -86,11 +97,13 @@ export class UsageStore {
     if (!next || typeof thread!=='string' || !thread || thread.length>128) return
     const db=this.#open()
     db.exec('BEGIN IMMEDIATE')
+    let update
     try {
       const cursor=db.prepare('SELECT counters FROM thread_usage WHERE app=? AND thread=?').get(app,thread)
       const previous=cursor ? JSON.parse(cursor.counters) : seed ? next : zero
       const delta=combine(next,previous,-1)
       if (keys.every(key=>delta[key]>=0)) {
+        const previous=this.get(app)
         const row=this.#row(app)
         const total=combine(JSON.parse(row.total),delta)
         if (!Object.values(total).every(Number.isSafeInteger) || !Number.isSafeInteger(total.input+total.output))
@@ -98,12 +111,17 @@ export class UsageStore {
         db.prepare('UPDATE app_usage SET total=? WHERE app=?').run(JSON.stringify(total),app)
         db.prepare('INSERT INTO thread_usage VALUES(?,?,?) ON CONFLICT(app,thread) DO UPDATE SET counters=excluded.counters')
           .run(app,thread,JSON.stringify(next))
+        if (Object.values(delta).some(value=>value!==0)) {
+          const current=this.get(app)
+          update={previous,current}
+        }
       }
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
       throw error
     }
+    if (update) this.publish({appId:app,event:'agent.usage.updated',data:update})
   }
 
   cleanup(appIds,reconcile) {

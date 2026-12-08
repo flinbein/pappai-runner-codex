@@ -35,7 +35,7 @@ const installation = new CodexInstallation({
 function send(type,payload) {
   if (process.connected) process.send({type,payload},() => {})
 }
-const usage = new UsageStore(config.stateDir)
+const usage = new UsageStore(config.stateDir,event=>send('appEvent',event))
 const models = new ModelControls(async () => {
   if (!config.stateDir.startsWith('/run/pappai/private/')) throw Error('Invalid runner model state directory')
   return privateDir(join(await privateDir(config.stateDir),'models'))
@@ -143,7 +143,9 @@ send('runnerReady',{kind:'codex',nodeCleanup:true,profileMcp:true,settingsSchema
   ...(patternModule && {appInstances:true,instanceFeatures,conditionalInstanceFeatures,manifestDocumentation}),
   profileDocuments:profileDocuments(config.runnerName),profileMethodDocs,
   appDocuments:{agent:{version:'1',description:'Methods and events for managing a Codex agent.',
-    doc:'Read the features advertised by this APP to see which agent operations are available. Persistent agents also expose chat and session controls.'}},
+    doc:'Read the features advertised by this APP to see which agent operations are available. Persistent agents also expose chat and session controls.'},
+    'agent.usage':{version:'1',description:'Read and reset token usage for this APP.',
+      doc:'Subscribe to updated to receive the previous and current accounting period after usage changes or a reset.'}},
   templates:templates.map(t=>({...t,readManifest:true}))})
 attachProfileMethods(config,inventory?.profiles)
 void installation.start().catch(()=>{}) // getVersion and waiting workers expose the issue

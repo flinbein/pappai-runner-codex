@@ -1,6 +1,7 @@
-import { contextFeatures } from './context.mjs'
+import { contextFeatures, contextGetFeature } from './context.mjs'
 import { persistentFeatures } from './run-configuration.mjs'
 import { modelFeatures, modelMethods } from './model.mjs'
+import { usageUpdated } from './usage.mjs'
 
 const session={type:'string',minLength:1,maxLength:4096}
 const accepted={type:'object',properties:{accepted:{const:true}},required:['accepted'],additionalProperties:false}
@@ -28,14 +29,15 @@ export const sessionEvents=new Map([
 const features={...persistentFeatures,...contextFeatures}
 const contextRoot='agent.session.context'
 const namedFeatures={
+  'agent.usage.updated':usageUpdated,
   ...modelFeatures,
   ...Object.fromEntries(Object.entries(modelMethods).map(([name,{settingsKeys,...feature}])=>[name,feature])),
   'agent.session':{type:'document',version:'1',description:'Use and manage named Codex sessions.'},
   'agent.session.status':{type:'document',version:'1',description:'Read the current state of a named session.'},
   [contextRoot]:contextFeatures['agent.context'],
   [contextRoot+'.compaction']:{type:'document',version:'1',description:'Inspect context compaction for a named session.'},
-  ...Object.fromEntries([...chatMethods].filter(([,name])=>features[name]).map(([name,legacy])=>{
-    const feature=features[legacy]
+  ...Object.fromEntries([...chatMethods].filter(([,name])=>features[name] || name==='agent.context.get').map(([name,legacy])=>{
+    const feature=legacy==='agent.context.get' ? contextGetFeature : features[legacy]
     return [name,{...feature,schema:{...feature.schema,input:scoped(feature.schema.input)}}]
   })),
   ...Object.fromEntries([...sessionEvents].filter(([name])=>features[name]).map(([legacy,name])=>{

@@ -34,8 +34,6 @@ export function managedThreshold(rule) {
 
 export const contextFeatures = {
   'agent.context':{type:'document',version:'1',description:'Inspect and compact the current model context.'},
-  'agent.context.get':{type:'method',version:'1',description:'Read the last context measurement.',
-    schema:{input:empty,output:snapshot}},
   'agent.context.compact':{type:'method',version:'1',description:'Request context compaction at the next turn boundary.',
     schema:{input:empty,output:{type:'object',required:['accepted'],properties:{accepted:{const:true}},additionalProperties:false}}},
   'agent.context.compaction.get':{type:'method',version:'1',description:'Read the time of the last successful compaction.',
@@ -50,6 +48,10 @@ export const contextFeatures = {
     schema:{data:{type:'object',additionalProperties:false,required:['previous','current'],
       properties:{previous:snapshot,current:snapshot}}}},
 }
+
+// Used internally to expose the named-session API without publishing the legacy method name.
+export const contextGetFeature = {type:'method',version:'1',description:'Read the last context measurement.',
+  schema:{input:empty,output:snapshot}}
 
 export class ContextMeasurements {
   constructor(file, threadId, publish) {

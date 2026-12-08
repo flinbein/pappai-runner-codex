@@ -1,5 +1,6 @@
 import {sessionFeatures, sessionLimit} from './session.mjs'
 import {modelFeatures} from './model.mjs'
+import {usageUpdated} from './usage.mjs'
 import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 
 const object = (properties,required=[]) => ({type:'object',properties,required,additionalProperties:false})
@@ -100,6 +101,7 @@ const status = object({status:{enum:['idle','working']},sender:string},['status'
 const message = object({id:messageId,role:{enum:['user','assistant','event','method']},text:string,
   sender:string,truncated:{const:true}},['id','role','text'])
 export const persistentFeatures = {
+  'agent.usage.updated':usageUpdated,
   ...sessionFeatures,
   ...modelFeatures,
   'agent.sendMessage':{type:'method',version:'1',description:'Send a message to this agent.',
