@@ -2,11 +2,17 @@ import { DatabaseSync } from 'node:sqlite'
 
 const queueLimit = 100
 const workLimit = 1024 * 1024
+const batchWindow = 200
+const batchLimit = 10
 
 function decode(row) {
   if (!row) return
   const {id,session,track,payload}=row
   return {id,session:session ?? undefined,track:track ?? undefined,...JSON.parse(payload)}
+}
+
+function isBatchable(session,role,batchKey) {
+  return session!=null && role==='event' && typeof batchKey==='string' && batchKey.length>0
 }
 
 export class InstanceQueue {
@@ -34,16 +40,23 @@ export class InstanceQueue {
           track TEXT,
           role TEXT NOT NULL CHECK(role IN ('event','message','call')),
           state TEXT NOT NULL CHECK(state IN ('pending','processing','interrupted')),
-          payload TEXT NOT NULL
+          payload TEXT NOT NULL,
+          batch_due INTEGER,
+          claim_sequence INTEGER
         ) STRICT;
         CREATE INDEX IF NOT EXISTS work_delivery ON work(state,sequence);
         CREATE INDEX IF NOT EXISTS work_session ON work(session,state);
         CREATE INDEX IF NOT EXISTS work_track ON work(track,state);
-        BEGIN IMMEDIATE;
-        DELETE FROM work WHERE role='call' OR (session IS NULL AND state='processing');
-        UPDATE work SET state='interrupted' WHERE state='processing';
-        COMMIT;
       `)
+      this.#atomic(()=>{
+        const columns=this.#db.prepare('PRAGMA table_info(work)').all().map(row=>row.name)
+        if (!columns.includes('batch_due')) this.#db.exec('ALTER TABLE work ADD COLUMN batch_due INTEGER')
+        if (!columns.includes('claim_sequence')) this.#db.exec('ALTER TABLE work ADD COLUMN claim_sequence INTEGER')
+        this.#db.exec(`
+          DELETE FROM work WHERE role='call' OR (session IS NULL AND state='processing');
+          UPDATE work SET state='interrupted',claim_sequence=NULL WHERE state='processing';
+        `)
+      })
     } catch (error) {
       this.#db.close()
       throw error
@@ -87,9 +100,23 @@ export class InstanceQueue {
     return this.#db.prepare('SELECT session,payload FROM session_subscriptions').all().map(row=>[row.session,JSON.parse(row.payload)])
   }
 
-  setSubscriptions(session,subscriptions) {
-    this.#db.prepare('INSERT INTO session_subscriptions(session,payload) VALUES(?,?) ON CONFLICT(session) DO UPDATE SET payload=excluded.payload')
-      .run(session,JSON.stringify(subscriptions))
+  setSubscriptions(session,subscriptions,removed) {
+    this.#atomic(()=>{
+      this.#db.prepare('INSERT INTO session_subscriptions(session,payload) VALUES(?,?) ON CONFLICT(session) DO UPDATE SET payload=excluded.payload')
+        .run(session,JSON.stringify(subscriptions))
+      if (removed===undefined) return
+      const rows=this.#db.prepare("SELECT id,payload FROM work WHERE session=? AND role='event' AND state='pending'").all(session)
+      const update=this.#db.prepare('UPDATE work SET payload=? WHERE id=?')
+      const discard=this.#db.prepare('DELETE FROM work WHERE id=?')
+      for (const {id,payload} of rows) {
+        const task=JSON.parse(payload)
+        const {item}=task
+        if (!item?.reasons || !Object.hasOwn(item.reasons,removed)) continue
+        delete item.reasons[removed]
+        if (item.manifestRoute || Object.keys(item.reasons).length) update.run(JSON.stringify(task),id)
+        else discard.run(id)
+      }
+    })
   }
 
   updateCall(task) {
@@ -110,9 +137,11 @@ export class InstanceQueue {
   }
 
   state() {
-    const active=this.#db.prepare("SELECT id FROM work WHERE state='processing' ORDER BY sequence").all()
+    const active=this.#db.prepare(`
+      SELECT id,coalesce(claim_sequence,sequence) AS claim FROM work WHERE state='processing' ORDER BY sequence
+    `).all()
     const queued=this.#db.prepare("SELECT count(*) AS total FROM work WHERE state='pending'").get().total
-    return {active:active.length,ids:active.map(row=>row.id),queued,restarting:false}
+    return {active:new Set(active.map(row=>row.claim)).size,ids:active.map(row=>row.id),queued,restarting:false}
   }
 
   snapshot() {
@@ -120,28 +149,69 @@ export class InstanceQueue {
     return {slots:{busy:active,limit:this.#maxConcurrentTurns},queue:{pending:queued,limit:queueLimit}}
   }
 
-  enqueue({id,session,track,role='event',...payload}) {
+  enqueue({id,session,track,role='event',...payload},now=Date.now()) {
     const json=JSON.stringify(payload)
     if (Buffer.byteLength(json)>workLimit) throw Error('Agent input exceeds 1 MiB')
     this.#atomic(()=>{
       if (this.state().queued>=queueLimit) throw Error('APP queue is full')
       if (session!==undefined) this.#ensure(session)
-      this.#db.prepare("INSERT INTO work(id,session,track,role,state,payload) VALUES(?,?,?,?,'pending',?)")
-        .run(id,session ?? null,track ?? null,role,json)
+      const due=isBatchable(session,role,payload.batchKey) ? this.#batchDeadline(session,payload.batchKey,now) : null
+      this.#db.prepare("INSERT INTO work(id,session,track,role,state,payload,batch_due) VALUES(?,?,?,?,'pending',?,?)")
+        .run(id,session ?? null,track ?? null,role,json,due)
     })
   }
 
-  next(excluded=[]) {
+  #batchDeadline(session,batchKey,now) {
+    const tail=this.#db.prepare(`
+      SELECT state,role,batch_due,json_extract(payload,'$.batchKey') AS batchKey
+      FROM work WHERE session=? AND state IN ('pending','processing') ORDER BY sequence DESC LIMIT 1
+    `).get(session)
+    if (!tail) return now+batchWindow
+    // Keep the original deadline on each member so removing a pending head leaves the window intact.
+    return tail.state==='pending' && tail.role==='event' && tail.batchKey===batchKey ? tail.batch_due : null
+  }
+
+  #eligible(excluded) {
+    if (this.state().active>=this.#maxConcurrentTurns) return []
+    return this.#db.prepare(`
+      SELECT w.sequence,w.batch_due FROM work w WHERE w.state='pending' AND (w.session IS NULL OR NOT EXISTS(
+        SELECT 1 FROM work prior WHERE prior.session=w.session AND (
+          prior.state='processing' OR (prior.state='pending' AND prior.sequence<w.sequence)
+        )
+      ) AND w.session NOT IN (SELECT value FROM json_each(?))) ORDER BY w.sequence
+    `).all(JSON.stringify(excluded))
+  }
+
+  nextWake(excluded=[],now=Date.now()) {
+    let earliest
+    for (const {batch_due:due} of this.#eligible(excluded)) {
+      if (due!==null && due>now && (earliest===undefined || due<earliest)) earliest=due
+    }
+    return earliest
+  }
+
+  next(excluded=[],now=Date.now()) {
     return this.#atomic(()=>{
-      if (this.state().active>=this.#maxConcurrentTurns) return
-      const row=this.#db.prepare(`
-        SELECT w.* FROM work w WHERE w.state='pending' AND (w.session IS NULL OR NOT EXISTS(
-          SELECT 1 FROM work active WHERE active.session=w.session AND active.state='processing'
-        ) AND w.session NOT IN (SELECT value FROM json_each(?))) ORDER BY w.sequence LIMIT 1
-      `).get(JSON.stringify(excluded))
-      if (!row) return
-      this.#db.prepare("UPDATE work SET state='processing' WHERE id=?").run(row.id)
-      return {...decode(row),role:row.role}
+      const head=this.#eligible(excluded).find(row=>row.batch_due===null || row.batch_due<=now)
+      if (!head) return
+      const row=this.#db.prepare('SELECT * FROM work WHERE sequence=?').get(head.sequence)
+      const task={...decode(row),role:row.role}
+      const claim=this.#db.prepare("UPDATE work SET state='processing',claim_sequence=? WHERE sequence=?")
+      claim.run(row.sequence,row.sequence)
+      if (!isBatchable(task.session,task.role,task.batchKey)) return task
+
+      const neighbors=this.#db.prepare(`
+        SELECT * FROM work WHERE session=? AND state='pending' ORDER BY sequence LIMIT ?
+      `).all(task.session,batchLimit-1)
+      const batch=[task]
+      for (const neighbor of neighbors) {
+        if (neighbor.role!=='event') break
+        const member=decode(neighbor)
+        if (member.batchKey!==task.batchKey) break
+        claim.run(row.sequence,neighbor.sequence)
+        batch.push({...member,role:neighbor.role})
+      }
+      return batch.length>1 ? {...task,batch} : task
     })
   }
 
@@ -173,6 +243,15 @@ export class InstanceQueue {
   interrupt(id) {
     this.#db.prepare("UPDATE work SET state='interrupted' WHERE id=? AND state='processing' AND session IS NOT NULL").run(id)
     this.finish(id)
+  }
+
+  finishMany(ids,interrupted=false) {
+    this.#atomic(()=>{
+      for (const id of ids) {
+        if (interrupted) this.interrupt(id)
+        else this.finish(id)
+      }
+    })
   }
 
   interrupted(session) {

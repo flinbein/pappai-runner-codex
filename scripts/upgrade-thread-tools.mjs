@@ -8,8 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { dynamicTools, executorTools, saveGeneratedImageTool } from '../src/tools.mjs'
 
-const retired=['pappai_shell',...['open','read','write','close_input','resize','cancel'].map(name=>'pappai_stream_'+name)]
-const sessionTools=['respondToMethod','sessionSubscriptions']
+const retired=['pappai_shell','respondToMethod',...['open','read','write','close_input','resize','cancel'].map(name=>'pappai_stream_'+name)]
+const sessionTools=['sessionSubscriptions']
 const workspaceNames = new Set(['pappai_dir',...retired,...dynamicTools.map(tool => tool.name),saveGeneratedImageTool.name,...sessionTools])
 
 function updatedCatalog(tools,desired) {

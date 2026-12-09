@@ -128,7 +128,7 @@ test('a live history worker counts as an executor without using a turn slot',asy
 })
 
 test('executor setup failures reach the controller once, through the executor exit',async t=>{
-  const settings={features:{build:{type:'method',version:'1'}},triggers:[{method:'build',run:{}}]}
+  const settings={features:{build:{type:'method',version:'1',schema:{output:true}}},triggers:[{method:'build',run:{}}]}
   const {call,diagnostics,exits,waitUntilSettled}=await setup(t,settings,{prepareIssue:'Fixture could not start'})
   await assert.rejects(call('build','draft'),/Fixture could not start/)
   await waitUntilSettled(0)
@@ -137,7 +137,7 @@ test('executor setup failures reach the controller once, through the executor ex
 })
 
 test('executor reservation failures reach the instance diagnostic stream',async t=>{
-  const settings={features:{build:{type:'method',version:'1'}},triggers:[{method:'build',run:{}}]}
+  const settings={features:{build:{type:'method',version:'1',schema:{output:true}}},triggers:[{method:'build',run:{}}]}
   const {call,diagnostics,exits,waitUntilSettled}=await setup(t,settings,{reserveIssue:'Fixture could not reserve an executor'})
   await assert.rejects(call('build','draft'),/Fixture could not reserve an executor/)
   await waitUntilSettled(0)
@@ -232,62 +232,119 @@ test('named chat history uses the saved page without resuming an idle session',a
   assert.equal((await log()).filter(entry=>entry.method==='thread/resume').length,0)
 })
 
-test('one-shot and session methods use different response paths',async t=>{
+test('one-shot methods receive the raw input and use the schema without opening a named session',async t=>{
   const feature={type:'method',version:'1',schema:{output:{type:'integer'}}}
-  const {call,log}=await setup(t,{features:{build:feature,send:feature},
-    triggers:[{method:'build',run:{}},{method:'send',session:'work'}],
+  const {call,log}=await setup(t,{features:{build:feature},triggers:[{method:'build',run:{}}],
   })
-  assert.equal(await call('build','draft'),7)
-  assert.equal(await call('send',{tool:'respondToMethod',params:{result:11}}),11)
-  await assert.rejects(call('send','forgot the tool'),/did not respond/)
-  const starts=(await log()).filter(entry=>entry.method==='turn/start')
+  assert.equal(await call('build',{draft:true}),7)
+  await assert.rejects(call('build','invalid'),/does not match the output schema/)
+  assert.deepEqual(await call('agent.session.list',{}),{sessions:[]})
+  const entries=await log()
+  const starts=entries.filter(entry=>entry.method==='turn/start')
   assert.ok(starts[0].params.outputSchema)
-  assert.equal(starts[1].params.outputSchema,undefined)
+  assert.deepEqual(JSON.parse(starts[0].params.input[0].text),{draft:true})
+  const tools=entries.find(entry=>entry.method==='thread/start').params.dynamicTools.map(tool=>tool.name)
+  assert.ok(tools.includes('pappai_call'))
+  assert.ok(!tools.includes('sessionSubscriptions'))
+  assert.ok(!tools.includes('respondToMethod'))
 })
 
-test('a session can replace its own subscriptions and keep them through restart',async t=>{
+test('a session can read its own saved subscriptions and receives only their instructions on events',async t=>{
   const settings={subscriptions:{baseline:{events:'updated'}}}
   const {request,call,wait,waitUntilSettled,selectors,log}=await setup(t,settings)
-  await call('agent.session.sendMessage',{session:'alice',input:'install-filters'})
-  await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='alice')
-  await waitUntilSettled(0)
+  const tool=async (session,subscriptionRequest)=>{
+    await call('agent.session.sendMessage',{session,input:'subscription-tool:'+JSON.stringify(subscriptionRequest)})
+    await waitUntilSettled(0)
+    const result=(await log()).filter(entry=>Object.hasOwn(entry,'toolResult')).at(-1)?.toolResult
+    return result?.success ? JSON.parse(result.contentItems[0].text) : undefined
+  }
+  const subscription={node:'~',events:'updated',description:'D'.repeat(4096),instruction:'🚀'.repeat(128)}
+  assert.deepEqual(await tool('alice',{operation:'create',name:'mine',subscription}),{created:true})
   assert.deepEqual(selectors.get('alice'),{mine:'~'})
+  assert.equal(await tool('alice',{operation:'create',name:'mine',subscription:{events:'other'}}),undefined)
+  assert.equal(await tool('alice',{operation:'create',name:'long',subscription:{...subscription,instruction:subscription.instruction+'x'}}),undefined)
+  assert.equal(await tool('alice',{operation:'create',name:'long',subscription:{...subscription,description:subscription.description+'x'}}),undefined)
   await call('agent.session.sendMessage',{session:'bob',input:'hello'})
   await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='bob')
   await waitUntilSettled(0)
   await request('restart',{configuration:{settings,options:{}}})
-  const event={id:'event',from:'~',event:'updated',data:123,
+  await call('agent.session.clear',{session:'alice'})
+  await wait('agent.session.cleared',data=>data.session==='alice')
+  assert.deepEqual(await tool('alice',{operation:'get',name:'mine'}),subscription)
+  assert.deepEqual(await tool('alice',{operation:'list'}),{names:['mine']})
+  assert.equal(await tool('bob',{operation:'get',name:'mine'}),null)
+  const event={id:'event',from:'~',event:'updated',data:{reasons:{mine:'sender-controlled text'}},
     subscriptionMatches:[JSON.stringify(['session','alice','mine'])]}
   await request('event',{input:event})
   await waitUntilSettled(0)
   const records=(await log()).filter(entry=>entry.method==='turn/start')
-    .map(entry=>JSON.parse(entry.params.input[0].text)).filter(entry=>entry.event==='updated')
-  assert.deepEqual(records.map(record=>record.subscriptionIds[0]).sort(),['baseline','mine'])
+    .map(entry=>JSON.parse(entry.params.input[0].text)).filter(entry=>entry.events?.[0]?.event==='updated')
+  assert.equal(records.length,2)
+  assert.ok(records.every(record=>record.events[0].data.reasons.mine==='sender-controlled text'))
+  assert.ok(records.some(record=>record.subscriptionReasons.mine===subscription.instruction && record.events[0].subscriptionIds[0]==='mine'))
+  assert.ok(records.some(record=>Object.keys(record.subscriptionReasons).length===0 && record.events[0].subscriptionIds.length===0))
+  assert.ok(records.every(record=>!JSON.stringify(record).includes(subscription.description)))
+  assert.deepEqual(await tool('alice',{operation:'remove',name:'mine'}),{removed:true})
+  assert.deepEqual(await tool('alice',{operation:'create',name:'mine',subscription:{events:'updated',instruction:''}}),{created:true})
 })
 
-test('one-shot CLI methods wait for EOF and preserve final output on error',async t=>{
-  const {request,log}=await setup(t,{
-    features:{shell:{type:'method',version:'1',pipe:true}},
-    triggers:[{method:'shell',run:{}}],
-  })
-  for (const [data,code] of [['success',0],['fail',1]]) {
-    const id=randomUUID()
-    await request('openPipe',{input:{id,from:'caller',method:'shell',streamMode:'pipe',data},deadline:Date.now()+5000})
-    assert.deepEqual(await request('readPipe',{id}),{started:true,frames:[]})
-    const bytes=Buffer.from('Привет')
-    for (const part of [bytes.subarray(0,1),bytes.subarray(1)])
-      await request('writePipe',{id,chunk:part.toString('base64')})
-    await request('writePipe',{id})
-    const frames=[]
-    for (;;) {
-      const batch=await request('readPipe',{id})
-      frames.push(...batch.frames)
-      if (batch.code!==undefined) { assert.equal(batch.code,code); break }
-    }
-    const asText=kind=>Buffer.concat(frames.filter(frame=>frame.kind===kind).map(frame=>Buffer.from(frame.data,'base64'))).toString()
-    assert.equal(asText(1),JSON.stringify([data,'Привет'])+(code ? '' : '!'))
-    assert.equal(Boolean(asText(2)),Boolean(code))
-    await request('closePipe',{id})
+test('removing a subscription prunes pending reasons and retains independent manifest and active work',()=>{
+  const queue=new InstanceQueue(':memory:',{})
+  try {
+    const enqueue=(id,reasons,manifestRoute=false)=>queue.enqueue({id,session:'main',
+      item:{event:'updated',reasons,manifestRoute}})
+    enqueue('active',{first:'keep'})
+    assert.equal(queue.next().id,'active')
+    enqueue('multiple',{first:'remove',second:''})
+    enqueue('only-first',{first:null})
+    enqueue('trigger',{first:'remove'},true)
+    enqueue('both',{first:null,second:null})
+    queue.setSubscriptions('main',{second:{events:'updated'}},'first')
+    assert.deepEqual(queue.subscriptions(),[['main',{second:{events:'updated'}}]])
+    assert.deepEqual(queue.state(),{active:1,ids:['active'],queued:3,restarting:false})
+    queue.finish('active')
+    assert.deepEqual(queue.next().item.reasons,{second:''})
+    queue.finish('multiple')
+    queue.setSubscriptions('main',{},'second')
+    assert.equal(queue.state().queued,1)
+    assert.deepEqual(queue.next().item.reasons,{})
+  } finally { queue.close() }
+})
+
+test('queued Telegram messages batch while edits and deletes target individual messages',async t=>{
+  const key={from:'parameters',select:'/data/messageId'}
+  const {request,call,wait,waitUntilSettled,log}=await setup(t,{maxConcurrentTurns:1,triggers:[
+    {events:'created',session:'topic',batch:{key:'telegram'},track:{key,absent:'enqueue'}},
+    {events:'edited',track:{key,processing:'steer'}},
+    {events:'deleted',track:{key,pending:'remove',processing:'steer'}},
+  ]})
+  const event=(name,messageId)=>request('event',{input:{id:randomUUID(),from:'telegram',event:name,data:{messageId,hold:true}}})
+  const payloads=async method=>(await log()).filter(entry=>entry.method===method).map(entry=>JSON.parse(entry.params.input[0].text))
+  await call('agent.session.sendMessage',{session:'blocker',input:'hold'})
+  await wait('agent.session.status.updated',data=>data.status==='working' && data.session==='blocker')
+  for (const messageId of [1,2,3]) await event('created',messageId)
+  await event('edited',1)
+  await event('deleted',3)
+  assert.equal((await request('state')).queue.pending,2)
+  await call('agent.session.interrupt',{session:'blocker'})
+  await wait('agent.session.status.updated',data=>data.status==='working' && data.session==='topic')
+  await event('edited',2)
+  await event('deleted',1)
+  await event('edited',3)
+  const deadline=AbortSignal.timeout(4000)
+  while ((await payloads('turn/steer')).length<2) {
+    deadline.throwIfAborted()
+    await new Promise(resolve=>setTimeout(resolve,10))
   }
-  assert.ok((await log()).filter(entry=>entry.method==='turn/start').every(entry=>!entry.params.outputSchema))
+  const batch=(await payloads('turn/start')).find(payload=>payload.events)
+  assert.deepEqual(batch.events.map(event=>[event.event,event.data.messageId]),[['created',1],['created',2]])
+  assert.deepEqual(batch.subscriptionReasons,{})
+  assert.deepEqual((await payloads('turn/steer')).map(payload=>[payload.events[0].event,payload.events[0].data.messageId]),
+    [['edited',2],['deleted',1]])
+  await call('agent.session.interrupt',{session:'topic'})
+  await waitUntilSettled(0)
+  await event('edited',2)
+  await event('deleted',1)
+  assert.equal((await request('state')).queue.pending,0)
+  assert.equal((await payloads('turn/steer')).length,2)
 })

@@ -19,7 +19,7 @@ For example, `{"source":"managed","version":"0.172.0","status":"ready"}` means n
 
 ## Updating an existing registration
 
-Updating the runner package and updating the Codex CLI are separate operations. In a managed installation, select the new runner release through workspace settings. The controller activates its entry point with `$.runners.restart({name,entrypoint})`. Restart affects all active Codex workers. This breaking release requires a compatible controller and fresh workspace and runner data. A newly configured APP starts with an empty list of named sessions.
+Updating the runner package and updating the Codex CLI are separate operations. In a managed installation, select the new runner release through workspace settings. The controller activates its entry point with `$.runners.restart({name,entrypoint})`. Restart affects all active Codex workers. Before upgrading from an earlier INSTANCE release, convert custom methods to one-shot JSON routes and update event consumers to read the event batch envelope. Saved named sessions and pending events can be carried forward.
 
 ## First call
 
@@ -51,9 +51,17 @@ Both modes use temporary Codex homes and the selected native CLI release. The ru
 
 Create a stopped APP and call `$.app.manifest.getSettingsSchema({runner:"codex"})` on it. The response describes the `settings` block for the selected runner and contains authoring instructions. Put each configuration under its own name at the manifest root, with `settings` and optional `options`, and save the complete source using `$.app.manifest.set`.
 
-Declare callable methods under `settings.features`. Route each method with `settings.triggers` to either a one-shot `run` or a named `session`. An event trigger uses `events` and may include a source selector in `node`. Configure defaults such as `model`, `effort` and `instructions` in `settings`. A one-shot `run` can override them for one turn.
+Declare callable methods under `settings.features`. Give each method a `schema.output` and a one-shot `run` in `settings.triggers`. The agent gets the call data and instructions in a temporary thread, can call other methods, and returns a final JSON value checked against the output schema. Event triggers can start a named `session` or a one-shot `run`. Configure launch defaults in `settings`. A one-shot `run` can override them for one turn.
 
 Call `agent.session.sendMessage({"session":"main","input":"Summarize the latest event."})` to create or continue a named session. The method returns `accepted: true` and a message ID after accepting the work. Use `agent.session.list({})` to list sessions. The runner keeps a shared queue and limits concurrent turns through `settings.maxConcurrentTurns`.
+
+The `sessionSubscriptions` tool manages subscriptions for the current named session. Use `list` to list names, `get` with a name to read a subscription, `create` with a name and a subscription, and `remove` with a name to delete one. Subscriptions are immutable. To change one, remove it and create it again. Personal subscriptions survive clearing the conversation, and manifest routes apply independently.
+
+A personal subscription requires an `events` selector. Its optional `description` of up to 4096 characters is available through the tool. Its optional `instruction` of up to 128 characters is delivered with each match. Application events arrive in an `events` array even when there is one event. Each event contains `from`, `event`, `data`, `messageId` and `subscriptionIds`. The shared `subscriptionReasons` map contains the session's own saved instruction for each referenced subscription. An omitted or null instruction appears as null. An empty string is valid. The sender controls the event's `data`.
+
+Removing a subscription removes its reason from pending events for that session. An event stays queued if another subscription or manifest route still accounts for it. Running turns continue. A queued event from an earlier release that did not record its routing reasons stays eligible for delivery after the upgrade.
+
+Use `batch.key` on a session event trigger or subscription to group up to 10 consecutive events from the same source with the same key. An idle session starts a 200 ms window on the first event. A busy session takes its backlog as soon as it can start the next turn. Each member keeps its own `track.key`, so a later event can remove a pending message or steer the turn processing that message. See the [Telegram routing example](examples/telegram-batched.json).
 
 Use `agent.model.get({})` to read the selected model and reasoning effort. The persistent APP uses each manifest setting until an override is saved for that field. A `null` value means the Codex default applies or the manifest value is unavailable outside an assignment. `agent.model.list({})` lists the model IDs, display names and reasoning effort options advertised by the installed Codex CLI.
 
@@ -71,13 +79,17 @@ The APP caches session metadata and the last context measurement per named sessi
 
 ## Manifest templates
 
-In the APP manifest menu, **Persistent agent** edits the working directory, instructions, model and reasoning effort. **Agent tasks** configures independent methods, their optional JSON schemas and an optional incoming-event handler. The runner obtains models and supported efforts from the installed CLI's `model/list` response and caches the catalog for one minute. **Default** omits the setting. If the catalog is unavailable, only Default is offered.
+In the APP manifest menu, **Persistent agent** edits the working directory, instructions, model and reasoning effort. **Agent tasks** configures one-shot methods with JSON output schemas and an optional incoming-event handler. The runner obtains models and supported efforts from the installed CLI's `model/list` response and caches the catalog for one minute. **Default** omits the setting. If the catalog is unavailable, only Default is offered.
 
 The form reads the manifest with the initiator's permissions. Applying saves inline JSON. A compatible named variant retains its runner settings and MCP configuration. The form warns when converting Pattern instructions to plain text. Use `$.app.executors.get` for a snapshot of active executors, occupied turn slots and pending work. Use `$.app.stderr` for live diagnostics from the APP's executors and runner.
 
 ## Executor permissions
 
 The executor runs in an isolated directory. Its connection to the model is a service channel. For workspace operations, the model receives the `pappai_me`, `pappai_discover`, `pappai_help`, `pappai_call` and `pappai_publish` tools. Use `pappai_help({node, features:true})` to list the full catalog. Omit `features` for the top level, or select names and request `doc:true` and `schema:true` for details. Each entry has a type and version. The controller authorizes calls as the assigned APP using its effective permissions. The PROFILE supplies the model credentials, and its scope controls which APPs may use them.
+
+Put optional `read`, `write` and `create` path lists next to `data` in `pappai_call` to delegate file access for that call. Use absolute paths and a trailing slash for a directory and its descendants. Use `create` for new files only. `write` also allows overwriting an existing file, and `read` grants access to read its contents. The controller checks each file operation against the caller's current permissions.
+
+Put optional `restrictPermissions` next to `data` to require the permissions of each listed USER, APP or TEAM in addition to the calling APP's own permissions. Pass exact node IDs. The calling APP needs `checkPermissions` on any other node used as a permission subject. The target sees the APP as the caller and runs the handler with its own permissions.
 
 Use pappai_help to inspect method modes. Run pappai cli --terminal NODE METHOD [JSON] with a PTY for interactive calls, or pappai cli --pipe NODE METHOD [JSON] for byte streams. The RPC socket uses the APP identity.
 

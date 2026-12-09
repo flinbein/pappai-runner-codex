@@ -1,0 +1,141 @@
+{
+  "telegramAgent": {
+    "settings": {
+      "instructions": "Process each incoming message batch. Apply edits and deletions delivered during the turn before responding.",
+      "triggers": [
+        {
+          "node": "TELEGRAM_APP_ID",
+          "events": {
+            "telegram.message.created": {
+              "type": "object",
+              "properties": {
+                "topicId": true
+              },
+              "required": [
+                "topicId"
+              ]
+            }
+          },
+          "session": {
+            "value": "chat:{{chat}}:topic:{{topic}}",
+            "replace": {
+              "chat": {
+                "from": "parameters",
+                "select": "/data/chatId"
+              },
+              "topic": {
+                "from": "parameters",
+                "select": "/data/topicId"
+              }
+            }
+          },
+          "batch": {
+            "key": "telegram.inbox"
+          },
+          "track": {
+            "key": {
+              "value": "message:{{chat}}:{{message}}",
+              "replace": {
+                "chat": {
+                  "from": "parameters",
+                  "select": "/data/chatId"
+                },
+                "message": {
+                  "from": "parameters",
+                  "select": "/data/message/messageId"
+                }
+              }
+            },
+            "absent": "enqueue"
+          }
+        },
+        {
+          "node": "TELEGRAM_APP_ID",
+          "events": {
+            "telegram.message.created": {
+              "type": "object",
+              "not": {
+                "type": "object",
+                "properties": {
+                  "topicId": true
+                },
+                "required": [
+                  "topicId"
+                ]
+              }
+            }
+          },
+          "session": {
+            "value": "chat:{{chat}}",
+            "replace": {
+              "chat": {
+                "from": "parameters",
+                "select": "/data/chatId"
+              }
+            }
+          },
+          "batch": {
+            "key": "telegram.inbox"
+          },
+          "track": {
+            "key": {
+              "value": "message:{{chat}}:{{message}}",
+              "replace": {
+                "chat": {
+                  "from": "parameters",
+                  "select": "/data/chatId"
+                },
+                "message": {
+                  "from": "parameters",
+                  "select": "/data/message/messageId"
+                }
+              }
+            },
+            "absent": "enqueue"
+          }
+        },
+        {
+          "node": "TELEGRAM_APP_ID",
+          "events": "telegram.message.edited",
+          "track": {
+            "key": {
+              "value": "message:{{chat}}:{{message}}",
+              "replace": {
+                "chat": {
+                  "from": "parameters",
+                  "select": "/data/chatId"
+                },
+                "message": {
+                  "from": "parameters",
+                  "select": "/data/message/messageId"
+                }
+              }
+            },
+            "processing": "steer"
+          }
+        },
+        {
+          "node": "TELEGRAM_APP_ID",
+          "events": "telegram.message.deleted",
+          "track": {
+            "key": {
+              "value": "message:{{chat}}:{{message}}",
+              "replace": {
+                "chat": {
+                  "from": "parameters",
+                  "select": "/data/chatId"
+                },
+                "message": {
+                  "from": "parameters",
+                  "select": "/data/messageId"
+                }
+              }
+            },
+            "pending": "remove",
+            "processing": "steer"
+          }
+        }
+      ]
+    }
+  }
+}

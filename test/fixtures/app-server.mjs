@@ -14,6 +14,7 @@ for await (const line of createInterface({input:process.stdin})) {
   const {method,id,params,result} = JSON.parse(line)
   if (!method) {
     if (id === 'dynamic') {
+      appendFileSync(log, JSON.stringify({toolResult:result ?? null}) + '\n')
       send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',text:result?.contentItems[0].text ?? 'tool rejected'}}})
       complete('completed')
     }
@@ -75,22 +76,11 @@ for await (const line of createInterface({input:process.stdin})) {
       writeFileSync(rollout(threadId),'X'.repeat(100))
     }
     const record=JSON.parse(params.input[0].text)
-    if (typeof record.stdin==='string') {
-      ok({turn:{id:turnId,status:'inProgress',items:[]}})
-      const item={type:'agentMessage',id:'cli',phase:'final_answer'}
-      send({method:'item/started',params:{threadId,turnId,item}})
-      const delta=JSON.stringify([record.input,record.stdin])
-      send({method:'item/agentMessage/delta',params:{threadId,turnId,itemId:item.id,delta}})
-      if (record.input==='fail') { complete('failed'); continue }
-      send({method:'item/completed',params:{threadId,turnId,item:{...item,text:delta+'!'}}})
-      complete('completed')
-      continue
-    }
     const data=record?.method || record?.event ? record.data : record
-    if (data?.input==='install-filters') {
+    if (typeof data?.input==='string' && data.input.startsWith('subscription-tool:')) {
       ok({turn:{id:turnId,status:'inProgress',items:[]}})
       send({method:'item/tool/call',id:'dynamic',params:{threadId,turnId,tool:'sessionSubscriptions',callId:'apply-filters',
-        arguments:{operation:'set',subscriptions:{mine:{node:'~',events:'updated'}}}}})
+        arguments:JSON.parse(data.input.slice('subscription-tool:'.length))}})
       continue
     }
     if (data === 'exit') process.exit(19)
@@ -105,7 +95,7 @@ for await (const line of createInterface({input:process.stdin})) {
       }
       send({method:'item/tool/call',id:'dynamic',params:{threadId,turnId,tool:data?.tool ?? 'pappai_call',callId:'tool-1',
         arguments:data?.params ?? {node:'target',method:'read',data:1}}})
-    } else if (data !== 'hold' && data?.input !== 'hold') {
+    } else if (data !== 'hold' && data?.input !== 'hold' && !record?.events?.some(event=>event.data?.hold)) {
       // Real app-server can publish items before returning the start response.
       send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',id:'m1',phase:'commentary',text:'intermediate'}}})
       if (data !== 'empty') send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',id:'m2',phase:'final_answer',text:reply}}})

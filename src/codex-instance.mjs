@@ -3,12 +3,13 @@ import { isDeepStrictEqual } from 'node:util'
 import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import { chatMethods } from './instance-features.mjs'
-import { runtimeSubscriptionsSchema } from './run-configuration.mjs'
+import { runtimeSubscriptionsSchema, sessionSubscriptionRequestSchema } from './run-configuration.mjs'
 import { modelMethods } from './model.mjs'
 
 const ajv=new Ajv2020({strict:true,addUsedSchema:false,ownProperties:true})
 addFormats(ajv)
 const validSubscriptions=ajv.compile(runtimeSubscriptionsSchema)
+const validSubscriptionRequest=ajv.compile(sessionSubscriptionRequestSchema)
 const emptyHistory={messages:[],hasMoreBefore:false,hasMoreAfter:false}
 const launchKeys=['cwd','model','effort','instructions','env','imagegen']
 const snapshotFields=new Map([['agent.session.get','session'],['agent.context.get','context']])
@@ -59,7 +60,8 @@ export class CodexInstance {
   #eventTriggers=[]
   #subscriptions=[]
   #sessionSubscriptions=new Map()
-  #pipes=new Map()
+  #subscriptionChanges=new Set()
+  #batchTimer
 
   constructor({settings,options,directory},queue,services) {
     this.settings=settings
@@ -72,8 +74,8 @@ export class CodexInstance {
         if (settings.features?.[trigger.method]?.type!=='method' || this.#methods.has(trigger.method))
           throw Error('Invalid or duplicate agent method route: '+trigger.method)
         const feature=settings.features[trigger.method]
-        if (feature.terminal || feature.pipe && (!trigger.run || feature.schema?.output!==undefined))
-          throw Error('Agent CLI methods require a one-shot pipe without an output schema: '+trigger.method)
+        if (!trigger.run || trigger.session!==undefined || feature.pipe || feature.terminal || feature.schema?.output===undefined)
+          throw Error('Agent methods require a one-shot run and an output schema: '+trigger.method)
         this.#methods.set(trigger.method,trigger)
       } else this.#eventTriggers.push({index,trigger,matches:eventMatcher(trigger.events)})
     }
@@ -138,13 +140,8 @@ export class CodexInstance {
     if (!isDeepStrictEqual(currentSettings,desiredSettings) ||
         !isDeepStrictEqual(configuration.options,desired.options) || configuration.directory!==desired.directory)
       return {configuration}
-    const sessionMethods=new Set([...(before ?? []),...(after ?? [])]
-      .filter(trigger=>!trigger.run && trigger.method).map(trigger=>trigger.method))
-    const editable=trigger=>!!trigger.run && !sessionMethods.has(trigger.method)
-    const features=Object.fromEntries([
-      ...Object.entries(afterFeatures ?? {}).filter(([name])=>!sessionMethods.has(name)),
-      ...Object.entries(beforeFeatures ?? {}).filter(([name])=>sessionMethods.has(name)),
-    ])
+    const editable=trigger=>!!trigger.run
+    const features=afterFeatures ?? {}
     const triggers=[...(after ?? []).filter(editable),...(before ?? []).filter(trigger=>!editable(trigger))]
     const settings={...desiredSettings,
       ...((afterFeatures!==undefined || beforeFeatures!==undefined) && {features}),
@@ -191,7 +188,7 @@ export class CodexInstance {
         const {item}=task
         const feature=this.settings.features?.[item.method]
         const route=this.#methods.get(item.method)
-        if (!route || (item.version && item.version!==feature.version) || Boolean(item.streamMode)!==Boolean(feature.pipe))
+        if (!route || (item.version && item.version!==feature.version) || item.streamMode)
           throw Error('Queued call no longer matches an agent method')
         if (feature.schema?.input!==undefined) {
           const schema=feature.schema.input
@@ -199,8 +196,7 @@ export class CodexInstance {
           if (typeof schema==='object') ajv.removeSchema(schema)
           if (!check(item.data)) throw Error('Queued call no longer matches the input schema')
         }
-        task.session=route.session===undefined ? undefined : sessionName(this.#expand(item)(route.session))
-        if (task.session!==undefined) this.queue.ensure(task.session)
+        task.session=undefined
         task.run=route.run
         task.item.outputSchema=feature.schema?.output
         this.queue.updateCall(task)
@@ -241,19 +237,28 @@ export class CodexInstance {
   }
 
   #pump() {
+    clearTimeout(this.#batchTimer)
     if (this.#closed || !this.#ready || this.#deletingAll) return
     const excluded=[...this.#queries.keys(),...this.#deleting]
     for (;;) {
-      const task=this.queue.next(excluded)
-      if (!task) return
+      const now=Date.now()
+      const task=this.queue.next(excluded,now)
+      if (!task) {
+        const wake=this.queue.nextWake(excluded,now)
+        if (wake!==undefined) this.#batchTimer=setTimeout(()=>this.#pump(),Math.max(1,wake-Date.now()))
+        return
+      }
+      const members=task.batch ?? [task]
+      const memberIds=members.map(member=>member.id)
       let work
       try {
         const {deadline,item}=task
         if (deadline && deadline<=Date.now()) throw Error('Call timed out before the turn started')
-        work=this.services.run(task,this.#launch(item,task.run),this.#pipes.get(task.id)?.output)
+        const input=task.batch ? {...item,batchEvents:members.map(member=>member.item)} : item
+        work=this.services.run({...task,item:input},this.#launch(item,task.run))
       } catch (error) {
         this.services.reportIssue?.(error)
-        this.queue.finish(task.id)
+        this.queue.finishMany(memberIds)
         this.#calls.get(task.id)?.reject(error)
         this.#calls.delete(task.id)
         continue
@@ -261,11 +266,10 @@ export class CodexInstance {
       const active={task,...work}
       this.#running.set(task.id,active)
       active.settled=work.done.then(result=>{
-        this.queue.finish(task.id)
+        this.queue.finishMany(memberIds)
         this.#calls.get(task.id)?.resolve(result)
       },error=>{
-        if (task.role==='call') this.queue.finish(task.id)
-        else this.queue.interrupt(task.id)
+        this.queue.finishMany(memberIds,task.role!=='call')
         this.#calls.get(task.id)?.reject(error)
       }).catch(()=>{
         this.#ready=false
@@ -386,16 +390,32 @@ export class CodexInstance {
     return {entries,selectors}
   }
 
-  async editSubscriptions(session,{operation,subscriptions}) {
+  async editSubscriptions(session,request) {
     this.#checkAvailable(session)
     if (!this.queue.has(session)) throw Error('Agent session does not exist')
-    if (operation==='get') return this.#sessionSubscriptions.get(session)?.filters ?? this.settings.subscriptions ?? {}
-    if (operation!=='set' || !validSubscriptions(subscriptions)) throw Error('Invalid named agent subscriptions')
-    const {entries,selectors}=this.#sessionFilters(session,subscriptions)
-    await this.services.replaceSelectors?.(session,selectors)
-    this.queue.setSubscriptions(session,subscriptions)
-    this.#sessionSubscriptions.set(session,{filters:subscriptions,entries})
-    return subscriptions
+    if (!validSubscriptionRequest(request)) throw Error('Invalid session subscription request')
+    const {operation,name,subscription}=request
+    if ((operation!=='list') !== (name!==undefined) || (operation==='create') !== (subscription!==undefined))
+      throw Error('Invalid arguments for session subscription operation')
+    const current=this.#sessionSubscriptions.get(session)?.filters ?? {}
+    if (operation==='list') return {names:Object.keys(current)}
+    if (operation==='get') return Object.hasOwn(current,name) ? current[name] : null
+    if (operation==='create' && Object.hasOwn(current,name)) throw Error('Subscription already exists')
+    if (operation==='remove' && !Object.hasOwn(current,name)) return {removed:false}
+    if (this.#subscriptionChanges.has(session)) throw Error('Session subscriptions are being changed')
+    const filters=operation==='create' ? {...current,[name]:subscription} : {...current}
+    if (operation==='remove') delete filters[name]
+    if (!validSubscriptions(filters)) throw Error('Invalid named agent subscriptions')
+    const {entries,selectors}=this.#sessionFilters(session,filters)
+    this.#subscriptionChanges.add(session)
+    try {
+      await this.services.replaceSelectors?.(session,selectors)
+      this.#checkAvailable(session)
+      this.queue.setSubscriptions(session,filters,operation==='remove' ? name : undefined)
+      this.#sessionSubscriptions.set(session,{filters,entries})
+      this.#pump()
+    } finally { this.#subscriptionChanges.delete(session) }
+    return operation==='create' ? {created:true} : {removed:true}
   }
 
   async call(item,deadline) {
@@ -424,82 +444,13 @@ export class CodexInstance {
     }
     const trigger=this.#methods.get(method)
     if (!trigger) throw Error('Unknown agent method')
-    if (Boolean(item.streamMode)!==Boolean(this.settings.features[method].pipe))
-      throw Error('Invalid agent method transport')
-    const session=trigger.session===undefined ? undefined : sessionName(this.#expand(item)(trigger.session))
+    if (item.streamMode) throw Error('Invalid agent method transport')
     const pending=Promise.withResolvers()
     this.#calls.set(item.id,pending)
-    try { this.#enqueue({id:item.id,item,session,role:'call',deadline,run:trigger.run}) }
+    const input={...item,outputSchema:this.settings.features[method].schema.output}
+    try { this.#enqueue({id:item.id,item:input,role:'call',deadline,run:trigger.run}) }
     catch (error) { this.#calls.delete(item.id); throw error }
     return pending.promise
-  }
-
-  openPipe(item,deadline) {
-    this.#checkAvailable()
-    if (item.streamMode!=='pipe' || !this.settings.features?.[item.method]?.pipe || this.#pipes.has(item.id))
-      throw Error('Unknown agent CLI method')
-    const pipe={item,deadline,stdin:[],inputBytes:0,outputBytes:0,frames:[],started:false}
-    pipe.output=text=>{
-      const bytes=Buffer.from(text)
-      pipe.outputBytes+=bytes.length
-      if (pipe.outputBytes>1024*1024) throw Error('Codex result exceeds 1 MiB')
-      for (let offset=0;offset<bytes.length;offset+=32_768)
-        pipe.frames.push({kind:1,data:bytes.subarray(offset,offset+32_768).toString('base64')})
-      pipe.wake?.()
-    }
-    this.#pipes.set(item.id,pipe)
-    return {}
-  }
-
-  async readPipe(id) {
-    const pipe=this.#pipes.get(id)
-    if (!pipe || pipe.wake) throw Error('Agent pipe is unavailable')
-    if (!pipe.started) {
-      pipe.started=true
-      return {started:true,frames:[]}
-    }
-    while (!pipe.frames.length && pipe.code===undefined) {
-      await new Promise(resolve=>{ pipe.wake=resolve })
-      delete pipe.wake
-    }
-    return {frames:pipe.frames.splice(0),code:pipe.code}
-  }
-
-  writePipe(id,chunk) {
-    const pipe=this.#pipes.get(id)
-    if (!pipe || pipe.ended) return {}
-    const finish=(code,error)=>{
-      if (error) pipe.frames.push({kind:2,data:Buffer.from(error.message).toString('base64')})
-      pipe.code=code
-      pipe.wake?.()
-    }
-    if (chunk!==undefined) {
-      if (typeof chunk!=='string' || chunk.length>44_000) throw Error('Invalid agent input frame')
-      const bytes=Buffer.from(chunk,'base64')
-      pipe.inputBytes+=bytes.length
-      if (pipe.inputBytes<=128*1024) { pipe.stdin.push(bytes); return {} }
-      pipe.ended=true
-      pipe.stdin.length=0
-      finish(1,Error('Agent stdin exceeds 128 KiB'))
-      return {}
-    }
-    pipe.ended=true
-    const raw=Buffer.concat(pipe.stdin)
-    pipe.stdin.length=0
-    let cliStdin
-    try { cliStdin=new TextDecoder('utf-8',{fatal:true}).decode(raw) }
-    catch { finish(1,Error('Agent stdin is not valid UTF-8')); return {} }
-    void this.call({...pipe.item,cliStdin},pipe.deadline).then(()=>finish(0),error=>finish(1,error))
-    return {}
-  }
-
-  closePipe(id) {
-    const pipe=this.#pipes.get(id)
-    if (!pipe) return
-    this.#pipes.delete(id)
-    pipe.code ??= 1
-    pipe.wake?.()
-    this.cancel(id)
   }
 
   cancel(id) {
@@ -515,48 +466,67 @@ export class CodexInstance {
     const expand=this.#expand(item)
     const targets=new Map()
     const target=session=>{
-      if (!targets.has(session)) targets.set(session,{triggers:[],subscriptions:[]})
+      if (!targets.has(session)) targets.set(session,{triggers:[],base:[],subscriptions:[]})
       return targets.get(session)
     }
-    const trackKey=track=>{
-      const value=expand(track.key)
-      if (!value) throw Error('Invalid track key')
+    const keyFor=rule=>{
+      const value=expand(rule.key)
+      if (!value) throw Error('Invalid event key')
       return JSON.stringify([from,value])
     }
     for (const {index,trigger,matches} of this.#eventTriggers) {
       if (trigger.node!==undefined && input.nodeMatches?.[index]!==true || !matches(event,data)) continue
       try {
-        if (trigger.run) this.#enqueue({id:id+':'+index,item,role:'event',run:trigger.run})
+        if (trigger.run) this.#enqueue({id:id+':'+index,item:{...item,reasons:{}},role:'event',run:trigger.run})
         else if (trigger.session!==undefined) target(sessionName(expand(trigger.session))).triggers.push(trigger)
-        else if (trigger.track) for (const found of this.queue.tracked(trackKey(trigger.track)))
+        else if (trigger.track) for (const found of this.queue.tracked(keyFor(trigger.track)))
           if (found.session!==null) target(found.session).triggers.push(trigger)
       } catch { /* Routing, quota and storage errors do not change publication. */ }
     }
     for (const session of this.queue.sessions()) {
-      const current=this.#sessionSubscriptions.get(session)?.entries ?? this.#subscriptions
-      const subscriptions=current.filter(({name,selector,filter,matches})=>
-        (filter.node===undefined || input.subscriptionMatches?.includes(selector ?? name)) && matches(event,data))
-      if (subscriptions.length) target(session).subscriptions=subscriptions
+      const matchesRule=({name,selector,filter,matches})=>
+        (filter.node===undefined || input.subscriptionMatches?.includes(selector ?? name)) && matches(event,data)
+      const base=this.#subscriptions.filter(matchesRule)
+      const subscriptions=this.#sessionSubscriptions.get(session)?.entries.filter(matchesRule) ?? []
+      if (base.length || subscriptions.length) Object.assign(target(session),{base,subscriptions})
     }
     for (const [session,match] of targets) {
       try {
         this.#checkAvailable(session)
-        const record={...item,id:id+':'+session,subscriptionIds:match.subscriptions.map(entry=>entry.name)}
+        const reasons=Object.fromEntries(match.subscriptions.map(({name,filter})=>[name,filter.instruction ?? null]))
+        const record={...item,id:id+':'+session,reasons,manifestRoute:match.triggers.length>0 || match.base.length>0}
+        const filters=[...match.base,...match.subscriptions].map(({filter})=>filter)
+        const triggerBatches=match.triggers.flatMap(({batch})=>batch ? [batch] : [])
+        const batchRules=triggerBatches.length ? triggerBatches : filters.flatMap(({batch})=>batch ? [batch] : [])
+        let batchKey
+        if (batchRules.length) {
+          try {
+            const keys=batchRules.map(keyFor)
+            if (keys.every(key=>key===keys[0])) batchKey=keys[0]
+          } catch { /* An unresolved batch key delivers the event separately. */ }
+        }
         const preferred=match.triggers.filter(trigger=>trigger.track).map(trigger=>trigger.track)
-        const rules=preferred.length ? preferred : match.subscriptions.flatMap(({filter})=>filter.track ? [filter.track] : [])
-        if (!rules.length) { this.#enqueue({id:record.id,item:record,session,role:'event'}); continue }
+        const rules=preferred.length ? preferred :
+          filters.flatMap(({track})=>track ? [track] : [])
+        if (!rules.length) { this.#enqueue({id:record.id,item:record,session,batchKey,role:'event'}); continue }
         const decisions=rules.map(track=>{
-          const key=trackKey(track)
+          const key=keyFor(track)
           const original=this.queue.tracked(key).find(entry=>entry.session===session)
           return {key,original,action:track[original?.state ?? 'absent'] ?? 'ignore'}
         })
         const {key,original,action}=decisions[0]
         if (decisions.some(decision=>decision.key!==key || decision.action!==action)) continue
-        if (action==='enqueue') this.#enqueue({id:record.id,item:record,session,track:key,role:'event'})
+        if (action==='enqueue') this.#enqueue({id:record.id,item:record,session,track:key,batchKey,role:'event'})
         else if (action==='replace' && original?.state==='pending') this.queue.replace(original.id,{...record,id:original.id})
-        else if (action==='remove' && original?.state==='pending') this.queue.remove(original.id)
-        else if (action==='steer' && original?.state==='processing')
-          void this.#running.get(original.id)?.steer(record).catch(()=>{})
+        else if (action==='remove' && original?.state==='pending') {
+          this.queue.remove(original.id)
+          this.#pump()
+        }
+        else if (action==='steer' && original?.state==='processing') {
+          const active=[...this.#running.values()].find(({task})=>task.id===original.id ||
+            task.batch?.some(member=>member.id===original.id))
+          void active?.steer(record,true).catch(()=>{})
+        }
       } catch { /* A failed or conflicting route does not affect the other sessions. */ }
     }
     return {}
@@ -564,7 +534,7 @@ export class CodexInstance {
 
   async close(discardPending=false) {
     this.#closed=true
-    for (const id of this.#pipes.keys()) this.closePipe(id)
+    clearTimeout(this.#batchTimer)
     for (const pending of this.#calls.values()) pending.reject(Error('Agent instance stopped'))
     this.#calls.clear()
     const workers=[...this.#running.values()]

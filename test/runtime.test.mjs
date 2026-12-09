@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import Ajv from 'ajv'
 
 const fixture = fileURLToPath(new URL('./fixtures/app-server.mjs',import.meta.url))
 const profileId = '48b1e80b-4187-43f1-8c86-ab6fe46bed82'
@@ -464,7 +465,8 @@ test('workspace tools forward requests as the assigned APP',async t => {
   const h=await harness(t), {host,wait,messages}=h.start()
   const cases=[
     ['me','me',{}],
-    ['call','call',{node:'target',method:'cmd',data:{}}],
+    ['call','call',{node:'target',method:'cmd',data:{},restrictPermissions:['user-id','team-id'],
+      read:['/tmp/in'],write:['/tmp/edit'],create:['/tmp/out/']}],
   ]
   for (const [index,[tool,method,params]] of cases.entries()) {
     const id='tools-'+index
@@ -478,6 +480,14 @@ test('workspace tools forward requests as the assigned APP',async t => {
     assert.equal(request.payload.appId,'app')
     assert.equal(request.payload.method,method)
     assert.deepEqual(request.payload.params,params)
+    if (tool==='call') {
+      const tools=(await h.log()).filter(entry=>entry.method==='thread/start').at(-1).params.dynamicTools
+      const schema=tools.find(entry=>entry.name==='pappai_call').inputSchema
+      const validate=new Ajv().compile(schema)
+      assert.equal(validate(params),true,JSON.stringify(validate.errors))
+      assert.equal(validate({...params,restrictPermissions:'user-id'}),false)
+      assert.equal(validate({...params,create:Array(129).fill('/tmp/out')}),false)
+    }
     host.receive({type:'response',id,requestId:request.payload.id,response:{result:{ok:true}}})
     assert.equal((await wait('reply',id)).result,'{"ok":true}')
     await wait('exit',id)

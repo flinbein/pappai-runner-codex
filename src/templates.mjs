@@ -124,15 +124,16 @@ function descriptor(template,context,models) {
   }
   const schemaValue={anyOf:[{type:'object'},{type:'boolean'}]}
   const rowSchema={...object({name:methodName,description:{type:'string',maxLength:255},...properties,
-    inputSchema:schemaValue,outputSchema:schemaValue},['name','cwd']),allOf}
+    inputSchema:schemaValue,outputSchema:schemaValue},['name','cwd','outputSchema']),allOf}
   const methods=Object.entries(settings.methods ?? {}).map(([name,m])=>({name,description:m.description ?? '',...handler(m),
     ...(m.inputSchema!==undefined && {inputSchema:m.inputSchema}),...(m.outputSchema!==undefined && {outputSchema:m.outputSchema})}))
-  const newItem={name:'',description:'',...empty,imagegen:true}
+  const newItem={name:'',description:'',...empty,imagegen:true,
+    outputSchema:{type:'object',properties:{answer:{type:'string'}},required:['answer'],additionalProperties:false}}
   const eventFields=[field('text','node','Source node selector'),field('text','event','Event name or pattern',true)]
   elements.push({type:'array',key:'methods',label:'Methods',required:true,addLabel:'Add method',newItem,item:{type:'object',
     elements:[field('text','name','Method name',true),field('text','description','Description'),fields[0],
       ...(Object.values(settings.methods ?? {}).some(isPattern) ? [patternWarning] : []),...fields.slice(1),
-      {...field('json','inputSchema','Input schema'),schema:dialect},{...field('json','outputSchema','Output schema'),schema:dialect}]}},
+      {...field('json','inputSchema','Input schema'),schema:dialect},{...field('json','outputSchema','Output schema',true),schema:dialect}]}},
     field('checkbox','handleIncomingEvents','Handle incoming events'),{type:'block',key:'events',label:'Incoming events',
       visibleWhen:{select:'/handleIncomingEvents',in:[true]},elements:[...eventFields,fields[0],...(isPattern(settings.events) ? [patternWarning] : []),...fields.slice(1)]})
   const formData={methods:old && methods.length ? methods : [{...newItem,name:'run'}],handleIncomingEvents:!!settings.events,

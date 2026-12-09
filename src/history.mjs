@@ -17,16 +17,25 @@ export function inputMessage(record,id) {
   }
 }
 
-function messageFrom({turnId,item}) {
+function* messagesFrom({turnId,item}) {
   const nativeId = 'codex:' + JSON.stringify([turnId,item.id])
-  if (item.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer'))
-    return {id:nativeId,role:'assistant',text:item.text}
+  if (item.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer')) {
+    yield {id:nativeId,role:'assistant',text:item.text}
+    return
+  }
   if (item.type !== 'userMessage') return
   const text = item.content?.[0]?.text
   if (typeof text !== 'string') return
   let record
   try { record = JSON.parse(text) } catch { /* Legacy plain-text input. */ }
-  return inputMessage(record,typeof record?.messageId === 'string' ? record.messageId : nativeId) ??
+  if (Array.isArray(record?.events) && Object.hasOwn(record,'subscriptionReasons')) {
+    for (const [index,event] of [...record.events.entries()].reverse()) {
+      const message = inputMessage(event,typeof event?.messageId==='string' ? event.messageId : nativeId+':'+index)
+      if (message) yield message
+    }
+    return
+  }
+  yield inputMessage(record,typeof record?.messageId === 'string' ? record.messageId : nativeId) ??
     {id:nativeId,role:'user',text}
 }
 
@@ -45,8 +54,8 @@ async function* newestFirst(client,threadId,hasTurns,pending) {
   do {
     const page = await client.rpc('thread/items/list',{threadId,limit:pageSize,sortDirection:'desc',...(cursor && {cursor})})
     for (const entry of page.data) {
-      const message = messageFrom(entry)
-      if (message && !pendingIds.has(message.id)) yield message
+      for (const message of messagesFrom(entry))
+        if (!pendingIds.has(message.id)) yield message
     }
     if (cursor && cursor === page.nextCursor) throw Error('Codex returned a repeated history cursor')
     cursor = page.nextCursor
