@@ -95,7 +95,7 @@ export class CodexInstance {
   }
 
   state() {
-    return {active:this.#running.size,...this.queue.snapshot(),restarting:this.#restarting}
+    return {active:this.services.activeCount(),...this.queue.snapshot(),restarting:this.#restarting}
   }
 
   observe(event) {

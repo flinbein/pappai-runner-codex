@@ -1,6 +1,7 @@
-import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const log = process.argv[2]
 const rollout = id => 'sessions/rollout-test-'+id+'.jsonl'
@@ -53,6 +54,11 @@ for await (const line of createInterface({input:process.stdin})) {
   }
   if (method === 'thread/items/list') {
     if (params.threadId !== threadId) throw Error('wrong history')
+    const gate=process.env.PAPPAI_TEST_HISTORY_GATE
+    if (gate) {
+      writeFileSync(gate+'.entered','')
+      while (!existsSync(gate)) await delay(10)
+    }
     ok({nextCursor:null,data:[
       {item:{id:'u',type:'userMessage',content:[{type:'text',text:JSON.stringify({from:'app',event:'$.session.message',data:{sender:'caller',input:'hello'}})},{type:'text',text:'private framing'}]}},
       {item:{type:'agentMessage',phase:'commentary',text:'private commentary'}},

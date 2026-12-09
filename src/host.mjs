@@ -667,7 +667,7 @@ export class RunnerHost {
     this.emit('instanceStderr',{appId,instanceId,data:String(error.message ?? error).trimEnd()+'\n'})
   }
 
-  #ownedWorker(meta,session,input,settings,standby=false,cliOutput) {
+  #ownedWorker(meta,activeWorkers,session,input,settings,standby=false,cliOutput) {
     const id=randomUUID()
     const {appId,instanceId,profileId,profileAuthId,profileMcpChain}=meta
     const job={...input,appId,id,instanceId,profileId,profileAuthId,profileMcpChain,
@@ -680,10 +680,10 @@ export class RunnerHost {
     let completed=false
     let stopped=false
     const worker=new Worker(job,(event,payload)=>{
-      if (event==='started') ready.resolve()
+      if (event==='started') { activeWorkers.add(id); ready.resolve() }
       else if (event==='reply') response=payload
       else if (event==='written') { completed=true; worker.stop() }
-      else if (event==='exit') { issue=payload.issue; this.emit(event,payload) }
+      else if (event==='exit') { activeWorkers.delete(id); issue=payload.issue; this.emit(event,payload) }
       else if (event!=='steered') {
         if (event==='appEvent') this.#instances.get(appId)?.observe(payload)
         this.emit(event,payload)
@@ -737,10 +737,12 @@ export class RunnerHost {
       if (this.#instances.has(appId) || !data.profileId) throw Error('Agent instance requires an assigned profile')
       const queue=await this.instanceServices.openQueue(appId,configuration.settings)
       try {
-        const services={...this.instanceServices,run:(task,settings,output)=>this.#ownedWorker(data,task.session,task.item,settings,false,output),
+        const activeWorkers=new Set()
+        const services={...this.instanceServices,activeCount:()=>activeWorkers.size,
+          run:(task,settings,output)=>this.#ownedWorker(data,activeWorkers,task.session,task.item,settings,false,output),
           readSavedHistory:this.instanceServices.readSavedHistory?.bind(null,appId),
           querySession:async(session,settings)=>{
-            const worker=this.#ownedWorker(data,session,undefined,settings,true)
+            const worker=this.#ownedWorker(data,activeWorkers,session,undefined,settings,true)
             await worker.ready
             return worker
           },

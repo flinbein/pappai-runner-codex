@@ -15,9 +15,10 @@ import { appStorageKey, sessionStorageDirectory } from '../src/storage-keys.mjs'
 
 const fixture=fileURLToPath(new URL('./fixtures/app-server.mjs',import.meta.url))
 
-async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserveIssue}={}) {
+async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserveIssue,beforeReserve,holdHistory}={}) {
   const dir=await mkdtemp(join(tmpdir(),'codex-named-'))
   const log=join(dir,'native.jsonl')
+  const historyGate=holdHistory ? join(dir,'history-gate') : undefined
   const events=new EventEmitter()
   const published=[]
   const diagnostics=[]
@@ -30,7 +31,8 @@ async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserve
     if (prepareIssue) throw Error(prepareIssue)
     const cwd=job.sessionKey ? join(dir,job.sessionKey) : dir
     await mkdir(cwd,{recursive:true})
-    return {executable:process.execPath,args:[fixture,log],cwd,env:measure ? {PAPPAI_TEST_SESSION_FILES:'1'} : {},
+    const env={...(measure && {PAPPAI_TEST_SESSION_FILES:'1'}),...(historyGate && {PAPPAI_TEST_HISTORY_GATE:historyGate})}
+    return {executable:process.execPath,args:[fixture,log],cwd,env,
       threadParams:{cwd},stateFile:join(cwd,'thread.json'),cleanup:async()=>{}}
   },(type,payload)=>{
     if (type==='appEvent') { published.push(payload); events.emit('published') }
@@ -39,7 +41,7 @@ async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserve
   },undefined,models,{
     openQueue:async()=>new InstanceQueue(join(dir,'queue.sqlite'),settings),
     readSavedHistory:savedHistory && ((appId,session,data,settings)=>savedHistory(join(dir,session),data,settings)),
-    reserve:async()=>{if(reserveIssue) throw Error(reserveIssue); return {}},
+    reserve:async()=>{if(reserveIssue) throw Error(reserveIssue); await beforeReserve?.(); return {}},
     replaceSelectors:async(session,change)=>{ if (change) selectors.set(session,change); else selectors.delete(session) },
     deleteSession:async name=>rm(join(dir,name),{recursive:true,force:true}),
     cwd:(_dir,path)=>path ?? '/workspace',
@@ -62,12 +64,14 @@ async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserve
   }
   const waitUntilSettled=async active=>{
     const deadline=Date.now()+6000
-    while ((await request('state')).active!==active) {
+    for (;;) {
+      const state=await request('state')
+      if (state.active===active && state.slots.busy===active) return
       if (Date.now()>=deadline) throw Error('Agent workers did not settle')
       await new Promise(resolve=>setTimeout(resolve,10))
     }
   }
-  return {call,request,wait,waitUntilSettled,selectors,diagnostics,exits,
+  return {call,request,wait,waitUntilSettled,selectors,diagnostics,exits,historyGate,
     log:async()=> (await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line))}
 }
 
@@ -82,6 +86,45 @@ test('instance state reports concurrent turn slots and pending work without exec
   assert.deepEqual(await request('state'),{
     active:1,slots:{busy:1,limit:1},queue:{pending:1,limit:100},restarting:false,
   })
+})
+
+test('a reserved turn occupies a slot before its executor is ready',async t=>{
+  const reserve=Promise.withResolvers(),release=Promise.withResolvers()
+  const {call,request,wait}=await setup(t,{maxConcurrentTurns:1},{
+    beforeReserve:()=>{ reserve.resolve(); return release.promise },
+  })
+  await call('agent.session.sendMessage',{session:'first',input:'hold'})
+  try {
+    await reserve.promise
+    const snapshot=await request('state')
+    assert.equal(snapshot.active,0)
+    assert.deepEqual(snapshot.slots,{busy:1,limit:1})
+  } finally { release.resolve() }
+  await wait('agent.session.status.updated',data=>data.status==='working')
+  assert.equal((await request('state')).active,1)
+})
+
+test('a live history worker counts as an executor without using a turn slot',async t=>{
+  const {call,request,wait,waitUntilSettled,historyGate}=await setup(t,{}, {holdHistory:true})
+  await call('agent.session.sendMessage',{session:'history',input:'hello'})
+  await wait('agent.session.status.updated',data=>data.status==='idle')
+  await waitUntilSettled(0)
+  const pending=call('agent.session.getHistory',{session:'history'})
+  pending.catch(()=>{})
+  try {
+    const deadline=Date.now()+3_000
+    for (;;) {
+      try { await readFile(historyGate+'.entered'); break }
+      catch (error) { if (error.code!=='ENOENT' || Date.now()>deadline) throw error }
+      await new Promise(resolve=>setTimeout(resolve,10))
+    }
+    const snapshot=await request('state')
+    assert.equal(snapshot.active,1)
+    assert.equal(snapshot.slots.busy,0)
+  } finally { await writeFile(historyGate,'continue') }
+  const {messages}=await pending
+  assert.equal(messages.at(-1).text,'world')
+  assert.equal((await request('state')).active,0)
 })
 
 test('executor setup failures reach the controller once, through the executor exit',async t=>{
