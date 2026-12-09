@@ -8,6 +8,5 @@ export function appStorageKey(id) {
 }
 
 export function sessionStorageDirectory(stateDir,appId,session) {
-  const app=join(stateDir,appStorageKey(appId))
-  return session && session!=='default' ? join(app,'named',appStorageKey(session)) : app
+  return join(stateDir,appStorageKey(appId),'named',appStorageKey(session))
 }

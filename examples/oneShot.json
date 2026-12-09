@@ -1,14 +1,16 @@
 {
-  "run": {
-    "asAgent": {
-      "settings": {
-        "instructions": "Complete the assignment in the input field. Reply in the user's language.",
-        "methods": {
-          "agent.execute": {
-            "cwd": "/tmp",
-            "description": "Complete a text assignment",
-            "version": "1",
-            "inputSchema": {
+  "asAgent": {
+    "settings": {
+      "cwd": "/tmp",
+      "instructions": "Complete the assignment in the input field. Reply in the user's language.",
+      "maxConcurrentTurns": 2,
+      "features": {
+        "text.execute": {
+          "type": "method",
+          "description": "Complete a text assignment",
+          "version": "1",
+          "schema": {
+            "input": {
               "type": "object",
               "properties": {
                 "input": {
@@ -16,22 +18,14 @@
                   "minLength": 1
                 }
               },
-              "required": [
-                "input"
-              ],
+              "required": ["input"],
               "additionalProperties": false
             },
-            "outputSchema": {
-              "type": "string"
-            }
+            "output": { "type": "string" }
           }
         }
       },
-      "executors": {
-        "mode": "oneShot",
-        "poolSize": 2,
-        "maxLifetimeMs": 120000
-      }
+      "triggers": [{ "method": "text.execute", "run": {} }]
     }
   }
 }

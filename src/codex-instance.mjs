@@ -95,8 +95,7 @@ export class CodexInstance {
   }
 
   state() {
-    const ids=[...this.#running.values()].map(worker=>worker.id)
-    return {active:ids.length,ids,queued:this.queue.state().queued,restarting:this.#restarting}
+    return {active:this.#running.size,...this.queue.snapshot(),restarting:this.#restarting}
   }
 
   observe(event) {
@@ -253,6 +252,7 @@ export class CodexInstance {
         if (deadline && deadline<=Date.now()) throw Error('Call timed out before the turn started')
         work=this.services.run(task,this.#launch(item,task.run),this.#pipes.get(task.id)?.output)
       } catch (error) {
+        this.services.reportIssue?.(error)
         this.queue.finish(task.id)
         this.#calls.get(task.id)?.reject(error)
         this.#calls.delete(task.id)
@@ -269,6 +269,7 @@ export class CodexInstance {
         this.#calls.get(task.id)?.reject(error)
       }).catch(()=>{
         this.#ready=false
+        this.services.reportIssue?.(Error('Agent queue storage unavailable'))
         for (const pending of this.#calls.values()) pending.reject(Error('Agent queue storage unavailable'))
         this.#calls.clear()
       }).finally(()=>{

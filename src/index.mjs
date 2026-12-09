@@ -12,15 +12,13 @@ import { prepareProfileCli, profileTerminalMethods } from './profile-cli.mjs'
 import { ProfileTerminals } from './profile-terminal.mjs'
 import { join, posix } from 'node:path'
 import { CodexInstallation, runnerMethods } from './installation.mjs'
-import { contextFeatures } from './context.mjs'
-import { runConfigurationSchema, persistentFeatures, manifestDocumentation } from './run-configuration.mjs'
+import { runConfigurationSchema, manifestDocumentation } from './run-configuration.mjs'
 import { templates, templateForm, generateTemplate } from './templates.mjs'
 import { ModelControls, modelMethods } from './model.mjs'
 import { executorSettings, generatedImagesPath } from './tools.mjs'
 import { upgradeThreadTools } from '../scripts/upgrade-thread-tools.mjs'
 import { stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 
 if (typeof process.send !== 'function') throw Error('Start the Codex runner through the pappai runner registry')
 const config = JSON.parse(process.env.PAPPAI_RUNNER_CONFIG ?? '{}')
@@ -139,7 +137,7 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',nodeCleanup:true,profileMcp:true,settingsSchema,runConfigurationSchema,persistentFeatures,conditionalPersistentFeatures:{trackContext:contextFeatures},appMethods:usageMethods,persistentAppMethods:modelMethods,methods:runnerMethods,profileTerminalMethods,
+send('runnerReady',{kind:'codex',nodeCleanup:true,profileMcp:true,runConfigurationSchema,appMethods:usageMethods,methods:runnerMethods,profileTerminalMethods,
   ...(patternModule && {appInstances:true,instanceFeatures,conditionalInstanceFeatures,manifestDocumentation}),
   profileDocuments:profileDocuments(config.runnerName),profileMethodDocs,
   appDocuments:{agent:{version:'1',description:'Methods and events for managing a Codex agent.',

@@ -86,7 +86,7 @@ test('the host announces methods and replies during bootstrap', {timeout:10000},
     child.on('message',msg => { if (msg.type==='runnerReady') {clearTimeout(timer); resolve(msg.payload);} });
   });
   assert.equal(ready.kind,'codex');
-  assert.equal(ready.settingsSchema.type,'object');
+  assert.equal(ready.runConfigurationSchema.properties.settings.type,'object');
   assert.deepEqual(Object.keys(ready.methods).sort(),['getVersion','installCodex']);
   assert.equal(ready.profileTerminalMethods.authorize.terminal,true);
   assert.equal(ready.profileTerminalMethods.authorize.version,'1');
@@ -108,7 +108,7 @@ test('the host announces methods and replies during bootstrap', {timeout:10000},
   const {result:form}=await call('@template.createForm',data);
   assert.ok(form.elements.some(e=>e.level==='warning'));
   const {result:manifest}=await call('@template.generate',{...data,formData:{...form.formData,cwd:"/tmp"}});
-  assert.deepEqual(manifest.run.persistentAgent,{settings:{cwd:"/tmp",imagegen:true},executors:{mode:'persistent'}});
+  assert.deepEqual(manifest.persistentAgent,{settings:{cwd:"/tmp",imagegen:true}});
   assert.match((await call('@cli.prepare',{})).error,/Invalid PROFILE/);
   if (native) {
     const {result} = await call('@cli.prepare',{feature:'authorize',node:'profile-id',input:{}});

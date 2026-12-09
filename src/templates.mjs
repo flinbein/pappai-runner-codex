@@ -28,7 +28,8 @@ function contextThresholdRule(trigger) {
   if (!trigger?.session || trigger.session.from!==contextSession.from || trigger.session.select!==contextSession.select ||
       Object.keys(trigger.session).length!==2 || Object.keys(trigger).length!==3 ||
       Object.keys(trigger.events ?? {}).length!==1 || !Object.hasOwn(trigger.events,contextEvent)) return
-  const rule={node:trigger.node,events:{'agent.context.updated':trigger.events[contextEvent]}}
+  const {description}=contextSubscription(0.5)
+  const rule={description,node:trigger.node,events:{'agent.context.updated':trigger.events[contextEvent]}}
   if (managedThreshold(rule)!==undefined) return rule
 }
 
@@ -36,38 +37,21 @@ function target(template,context) {
   if (!templates.some(t=>t.template===template)) throw Error('Unknown Codex template')
   const raw=context.readDenied ? undefined : context.manifest
   const mode=template==='persistentAgent' ? 'persistent' : 'oneShot'
-  if (context.dictionary) {
-    const dictionary=raw && Object.values(raw).every(variant=>variant?.settings && !variant.executors) ? structuredClone(raw) : {}
-    const key=context.configuration && Object.hasOwn(dictionary,context.configuration) ? context.configuration : template
-    const variant=Object.hasOwn(dictionary,key) && matches({settings:dictionary[key].settings}) ? dictionary[key] : undefined
-    const settings=variant?.settings ?? {}
-    const project = entry => Object.fromEntries([...Object.keys(empty),'imagegen'].filter(key=>Object.hasOwn(entry,key)).map(key=>[key,entry[key]]))
-    const previousMethods=Object.fromEntries((settings.triggers ?? []).filter(trigger=>trigger.method && trigger.run).map(({method,run})=>{
-      const {description,doc,version,schema}=settings.features?.[method] ?? {}
-      return [method,{...project(run),description,doc,version,inputSchema:schema?.input,outputSchema:schema?.output}]
-    }))
-    const previousEvent=(settings.triggers ?? []).find(trigger=>trigger.events!==undefined && trigger.run)
-    const base={run:{}}
-    const managed=(settings.triggers ?? []).map(contextThresholdRule).find(Boolean)
-    if (managed) base.subscriptions=[managed]
-    return {base,key,mode,dictionary,variant,previousEvent,legacy:!!raw && !Object.keys(dictionary).length,
-      old:variant && {settings:{...project(settings),mcp:settings.mcp,trackContext:settings.trackContext,
-        maxSessionBytes:settings.maxSessionBytes,...(mode==='oneShot' && {methods:previousMethods,events:previousEvent && project(previousEvent.run)})}}}
-  }
-  const named=raw?.run && typeof raw.run.type!=='string'
-  const base=named ? structuredClone(raw) : {run:{}}
-  const keys=Object.keys(base.run).filter(key=>{
-    const {templateData,...variant}=base.run[key]
-    return variant.executors?.mode===mode && matches(variant)
-  })
-  let key=keys.includes(context.configuration) ? context.configuration :
-    keys.includes(template) ? template : keys.length===1 ? keys[0] : ''
-  const old=key ? base.run[key] : undefined
-  if (!key) {
-    key=template
-    for (let i=2;Object.hasOwn(base.run,key);i++) key=template+i
-  }
-  return {base,key,old,mode,legacy:!!raw && !named}
+  const dictionary=raw && Object.values(raw).every(variant=>variant?.settings && !variant.executors) ? structuredClone(raw) : {}
+  const key=context.configuration && Object.hasOwn(dictionary,context.configuration) ? context.configuration : template
+  const variant=Object.hasOwn(dictionary,key) && matches({settings:dictionary[key].settings}) ? dictionary[key] : undefined
+  const settings=variant?.settings ?? {}
+  const project = entry => Object.fromEntries([...Object.keys(empty),'imagegen']
+    .filter(key=>Object.hasOwn(entry,key)).map(key=>[key,entry[key]]))
+  const previousMethods=Object.fromEntries((settings.triggers ?? []).filter(trigger=>trigger.method && trigger.run).map(({method,run})=>{
+    const {description,doc,version,schema}=settings.features?.[method] ?? {}
+    return [method,{...project(run),description,doc,version,inputSchema:schema?.input,outputSchema:schema?.output}]
+  }))
+  const previousEvent=(settings.triggers ?? []).find(trigger=>trigger.events!==undefined && trigger.run)
+  const managed=(settings.triggers ?? []).map(contextThresholdRule).find(Boolean)
+  return {key,mode,dictionary,variant,previousEvent,managed,
+    old:variant && {settings:{...project(settings),mcp:settings.mcp,trackContext:settings.trackContext,
+      maxSessionBytes:settings.maxSessionBytes,...(mode==='oneShot' && {methods:previousMethods,events:previousEvent && project(previousEvent.run)})}}}
 }
 
 function handlerFields(models) {
@@ -94,11 +78,10 @@ function handlerFields(models) {
 }
 
 function descriptor(template,context,models) {
-  const {base,old,legacy,previousEvent}=target(template,context)
+  const {old,managed,previousEvent}=target(template,context)
   const {elements:fields,properties,allOf}=handlerFields(models)
   const elements=[]
   if (context.readDenied) elements.push(warning('The current manifest is unavailable. Applying replaces it using only this form.'))
-  if (legacy) elements.push(warning('Applying replaces the existing legacy manifest.'))
   if (context.file || context.fileSource) elements.push(warning('Applying saves inline JSON and stops tracking the manifest file.'))
   if (!models.length) elements.push(warning('The Codex model catalog is unavailable. Default uses the runtime settings.'))
   const settings=old?.settings ?? {}
@@ -120,7 +103,7 @@ function descriptor(template,context,models) {
   if (template==='persistentAgent') {
     elements.push(fields[0],...(isPattern(settings) ? [patternWarning] : []),...fields.slice(1))
     const trackContext = settings.trackContext === true
-    const threshold = base.subscriptions?.map(managedThreshold).find(value=>value!==undefined)
+    const threshold = managed && managedThreshold(managed)
     elements.push({...field('integer','maxSessionBytes','Maximum session size (bytes)'),minimum:1,
       description:'Leave empty to keep the conversation without a size limit.'},field('checkbox','trackContext','Track context window'),
       {type:'block',key:'contextWarning',visibleWhen:{select:'/trackContext',in:[true]},elements:[
@@ -128,7 +111,7 @@ function descriptor(template,context,models) {
         {...field('number','percent','Context threshold (%)',true),visibleWhen:{select:'/enabled',in:[true]}},
       ]})
     const selectedMcp=settings.mcp?.profile ?? []
-    const names=context.dictionary ? [...new Set([...(context.mcpNames ?? []),...selectedMcp])].filter(name=>mcpName.test(name)) : []
+    const names=[...new Set([...(context.mcpNames ?? []),...selectedMcp])].filter(name=>mcpName.test(name))
     if (names.length) elements.push({type:'block',key:'mcpProfile',label:'MCP servers',elements:names.map(name=>field('checkbox',name,name))})
     return {elements,formData:{...handler(settings,!old),...(names.length && {mcpProfile:Object.fromEntries(names.map(name=>[name,selectedMcp.includes(name)]))}),
       ...(settings.maxSessionBytes!==undefined && {maxSessionBytes:settings.maxSessionBytes}),trackContext,contextWarning:{enabled:trackContext && threshold!==undefined,
@@ -145,7 +128,7 @@ function descriptor(template,context,models) {
   const methods=Object.entries(settings.methods ?? {}).map(([name,m])=>({name,description:m.description ?? '',...handler(m),
     ...(m.inputSchema!==undefined && {inputSchema:m.inputSchema}),...(m.outputSchema!==undefined && {outputSchema:m.outputSchema})}))
   const newItem={name:'',description:'',...empty,imagegen:true}
-  const eventFields=context.dictionary ? [field('text','node','Source node selector'),field('text','event','Event name or pattern',true)] : []
+  const eventFields=[field('text','node','Source node selector'),field('text','event','Event name or pattern',true)]
   elements.push({type:'array',key:'methods',label:'Methods',required:true,addLabel:'Add method',newItem,item:{type:'object',
     elements:[field('text','name','Method name',true),field('text','description','Description'),fields[0],
       ...(Object.values(settings.methods ?? {}).some(isPattern) ? [patternWarning] : []),...fields.slice(1),
@@ -153,12 +136,12 @@ function descriptor(template,context,models) {
     field('checkbox','handleIncomingEvents','Handle incoming events'),{type:'block',key:'events',label:'Incoming events',
       visibleWhen:{select:'/handleIncomingEvents',in:[true]},elements:[...eventFields,fields[0],...(isPattern(settings.events) ? [patternWarning] : []),...fields.slice(1)]})
   const formData={methods:old && methods.length ? methods : [{...newItem,name:'run'}],handleIncomingEvents:!!settings.events,
-    events:{...handler(settings.events,!old),...(context.dictionary && {
+    events:{...handler(settings.events,!old),
       node:typeof previousEvent?.node==='string' ? previousEvent.node : '',
       event:typeof previousEvent?.events==='string' ? previousEvent.events : '',
-    })}}
-  const eventSchema=context.dictionary ? {...handlerSchema,properties:{...properties,node:{type:'string'},event:{type:'string',minLength:1}},
-    required:['cwd','event']} : handlerSchema
+    }}
+  const eventSchema={...handlerSchema,properties:{...properties,node:{type:'string'},event:{type:'string',minLength:1}},
+    required:['cwd','event']}
   const schema={...object({methods:{type:'array',items:rowSchema,maxItems:512},handleIncomingEvents:{type:'boolean'},events:{}},['methods','handleIncomingEvents']),
     if:{properties:{handleIncomingEvents:{const:true}}},then:{required:['events'],properties:{events:eventSchema}},
     else:{properties:{methods:{type:'array',minItems:1}}}}
@@ -167,7 +150,7 @@ function descriptor(template,context,models) {
 
 export function templateForm(template,context={},models=[]) { return descriptor(template,context,models) }
 export function generateTemplate(template,data,context={},models=[]) {
-  const {base,key,old,mode,dictionary,variant:previous,previousEvent}=target(template,context)
+  const {key,old,mode,dictionary,variant:previous,previousEvent}=target(template,context)
   const schema=descriptor(template,context,models).schema
   const validate=ajv.compile(schema)
   ajv.removeSchema(schema)
@@ -187,17 +170,6 @@ export function generateTemplate(template,data,context={},models=[]) {
     else delete settings.trackContext
     if (data.mcpProfile)
       settings.mcp={...settings.mcp,profile:Object.keys(data.mcpProfile).filter(name=>data.mcpProfile[name]===true)}
-    const threshold = data.trackContext && data.contextWarning?.enabled ? data.contextWarning.percent/100 : undefined
-    const rules = base.subscriptions ?? []
-    let inserted = false
-    const subscriptions = rules.flatMap(rule=>{
-      if (managedThreshold(rule)===undefined) return [rule]
-      if (threshold===undefined || inserted) return []
-      inserted=true
-      return [contextSubscription(threshold)]
-    })
-    if (threshold!==undefined && !inserted) subscriptions.push(contextSubscription(threshold))
-    if (subscriptions.length || base.subscriptions) base.subscriptions=subscriptions
   } else {
     const previous=settings.methods ?? {}
     const methods=Object.create(null)
@@ -224,36 +196,30 @@ export function generateTemplate(template,data,context={},models=[]) {
     delete settings.events
     if (data.handleIncomingEvents) settings.events=handler(data.events)
   }
-  if (dictionary) {
-    const previousSettings=previous?.settings ?? {}
-    let updated
-    if (mode==='persistent') {
-      updated={...previousSettings}
-      for (const name of [...Object.keys(empty),'imagegen','maxSessionBytes','trackContext','mcp']) delete updated[name]
-      for (const [name,value] of Object.entries(settings)) if (value!==undefined) updated[name]=value
-      const rule=base.subscriptions?.find(value=>managedThreshold(value)!==undefined)
-      const triggers=(previousSettings.triggers ?? []).filter(trigger=>!contextThresholdRule(trigger))
-      if (rule) triggers.push({node:rule.node,session:contextSession,events:{[contextEvent]:rule.events['agent.context.updated']}})
-      if (triggers.length || previousSettings.triggers) updated.triggers=triggers
-    } else {
-      const triggers=(previousSettings.triggers ?? []).filter(trigger=>trigger!==previousEvent && !(trigger.method && trigger.run))
-      const features={...previousSettings.features}
-      for (const trigger of previousSettings.triggers ?? []) if (trigger.method && trigger.run) delete features[trigger.method]
-      for (const [name,value] of Object.entries(settings.methods ?? {})) {
-        const {description,doc,version,inputSchema,outputSchema,...run}=value
-        if (Object.hasOwn(features,name)) throw Error('A different route already owns '+name)
-        features[name]={type:'method',version:version ?? '1',description:description ?? name,...(doc && {doc}),
-          schema:{...(inputSchema!==undefined && {input:inputSchema}),...(outputSchema!==undefined && {output:outputSchema})}}
-        triggers.push({method:name,run})
-      }
-      if (settings.events) triggers.push({events:data.events.event,...(data.events.node && {node:data.events.node}),run:settings.events})
-      updated={...previousSettings,features,triggers}
+  const previousSettings=previous?.settings ?? {}
+  let updated
+  if (mode==='persistent') {
+    updated={...previousSettings}
+    for (const name of [...Object.keys(empty),'imagegen','maxSessionBytes','trackContext','mcp']) delete updated[name]
+    for (const [name,value] of Object.entries(settings)) if (value!==undefined) updated[name]=value
+    const rule=data.trackContext && data.contextWarning?.enabled && contextSubscription(data.contextWarning.percent/100)
+    const triggers=(previousSettings.triggers ?? []).filter(trigger=>!contextThresholdRule(trigger))
+    if (rule) triggers.push({node:rule.node,session:contextSession,events:{[contextEvent]:rule.events['agent.context.updated']}})
+    if (triggers.length || previousSettings.triggers) updated.triggers=triggers
+  } else {
+    const triggers=(previousSettings.triggers ?? []).filter(trigger=>trigger!==previousEvent && !(trigger.method && trigger.run))
+    const features={...previousSettings.features}
+    for (const trigger of previousSettings.triggers ?? []) if (trigger.method && trigger.run) delete features[trigger.method]
+    for (const [name,value] of Object.entries(settings.methods ?? {})) {
+      const {description,doc,version,inputSchema,outputSchema,...run}=value
+      if (Object.hasOwn(features,name)) throw Error('A different route already owns '+name)
+      features[name]={type:'method',version:version ?? '1',description:description ?? name,...(doc && {doc}),
+        schema:{...(inputSchema!==undefined && {input:inputSchema}),...(outputSchema!==undefined && {output:outputSchema})}}
+      triggers.push({method:name,run})
     }
-    if (!matches({settings:updated})) throw Error('Generated Codex configuration exceeds runner limits')
-    return Object.fromEntries([...Object.entries(dictionary).filter(([name])=>name!==key),[key,{...previous,settings:updated}]])
+    if (settings.events) triggers.push({events:data.events.event,...(data.events.node && {node:data.events.node}),run:settings.events})
+    updated={...previousSettings,features,triggers}
   }
-  const variant={settings,executors:old?.executors ?? {mode}}
-  if (!matches(variant)) throw Error('Generated Codex configuration exceeds runner limits')
-  base.run[key]={...old,...variant}
-  return base
+  if (!matches({settings:updated})) throw Error('Generated Codex configuration exceeds runner limits')
+  return Object.fromEntries([...Object.entries(dictionary).filter(([name])=>name!==key),[key,{...previous,settings:updated}]])
 }

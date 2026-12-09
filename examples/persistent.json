@@ -1,20 +1,14 @@
 {
-  "run": {
-    "asAgent": {
-      "settings": {
-        "cwd": "/tmp",
-        "instructions": "Read each workspace event and summarize the change."
-      },
-      "executors": {
-        "mode": "persistent",
-        "idleTimeoutMs": 300000
+  "asAgent": {
+    "settings": {
+      "cwd": "/tmp",
+      "instructions": "Read each workspace event and summarize the change.",
+      "subscriptions": {
+        "restart": {
+          "node": ".",
+          "events": "$.app.restarted"
+        }
       }
     }
-  },
-  "subscriptions": [
-    {
-      "node": ".",
-      "events": "$.app.restarted"
-    }
-  ]
+  }
 }

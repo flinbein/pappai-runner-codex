@@ -4,7 +4,7 @@ import {templateForm,generateTemplate} from '../src/templates.mjs'
 
 test('named agent templates show the selected PROFILE MCPs and save a configuration dictionary', () => {
   const context = {
-    dictionary:true,configuration:'main',mcpNames:['calendar','tasks'],
+    configuration:'main',mcpNames:['calendar','tasks'],
     manifest:{main:{settings:{cwd:'/workspace',mcp:{profile:['tasks']}}},other:{settings:{cwd:'/tmp'}}},
   }
   const form = templateForm('persistentAgent',context)
@@ -20,16 +20,15 @@ test('named agent templates show the selected PROFILE MCPs and save a configurat
 const models=[{model:'first',displayName:'First',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'}]},
   {model:'second',displayName:'Second',supportedReasoningEfforts:[{reasoningEffort:'high'}]}]
 test('persistent form places loss warning by instructions and checks model-dependent effort',()=>{
-  const variant={settings:{cwd:'/tmp',instructions:{value:'Hello {{name}}',replace:{name:'there'}},mcp:{profile:[]}},
-    executors:{mode:'persistent',maxRestarts:3}}
-  const context={manifest:{run:{asAgent:variant}}}
+  const variant={settings:{cwd:'/tmp',instructions:{value:'Hello {{name}}',replace:{name:'there'}},mcp:{profile:[]}}}
+  const context={configuration:'asAgent',manifest:{asAgent:variant}}
   const form=templateForm('persistentAgent',context,models)
   assert.equal(form.formData.instructions,'Hello {{name}}')
   assert.equal(form.elements[1].level,'warning')
   assert.deepEqual(form.elements.find(field=>field.key==='effort').choices.find(c=>c.value==='high').visibleWhen,{select:'/model',in:['second']})
   assert.throws(()=>generateTemplate('persistentAgent',{...form.formData,model:'first',effort:'high'},context,models),/effort/)
   const result=generateTemplate('persistentAgent',form.formData,context,models)
-  assert.deepEqual(result.run.asAgent,{...variant,settings:{cwd:'/tmp',instructions:'Hello {{name}}',mcp:{profile:[]}}})
+  assert.deepEqual(result.asAgent,{...variant,settings:{cwd:'/tmp',instructions:'Hello {{name}}',mcp:{profile:[]}}})
   assert.equal(templateForm('persistentAgent',{...context,readDenied:true},models).formData.instructions,'')
 });
 test('one-shot tasks validate duplicate names and optional JSON schemas, keep inactive event draft out of the manifest',()=>{
@@ -38,9 +37,13 @@ test('one-shot tasks validate duplicate names and optional JSON schemas, keep in
   assert.throws(()=>generateTemplate(t,{...form.formData,methods:[{...row,outputSchema:{type:'bad'}}]}, {},models),/\/methods\/0\/outputSchema/)
   const formData={...form.formData,methods:[{...row,inputSchema:{},outputSchema:false}],events:{model:'unknown'}}
   const result=generateTemplate(t,formData,{},models)
-  assert.deepEqual(result.run.agentTasks.settings,{methods:{run:{cwd:'/tmp',imagegen:true,inputSchema:{},outputSchema:false}}})
-  assert.deepEqual(templateForm(t,{manifest:result},models).formData.methods,formData.methods)
-  assert.deepEqual(generateTemplate(t,{methods:[],events:{cwd:'/tmp'},handleIncomingEvents:true},{},models).run.agentTasks.settings,{events:{cwd:'/tmp'}})
+  assert.deepEqual(result.agentTasks.settings,{
+    features:{run:{type:'method',version:'1',description:'run',schema:{input:{},output:false}}},
+    triggers:[{method:'run',run:{cwd:'/tmp',imagegen:true}}],
+  })
+  assert.deepEqual(templateForm(t,{manifest:result},models).formData.methods,[{...formData.methods[0],description:'run'}])
+  assert.deepEqual(generateTemplate(t,{methods:[],events:{cwd:'/tmp',event:'incoming'},handleIncomingEvents:true},{},models)
+    .agentTasks.settings.triggers,[{events:'incoming',run:{cwd:'/tmp'}}])
   assert.throws(()=>generateTemplate(t,{methods:[],handleIncomingEvents:false}, {},models))
 });
 
@@ -51,10 +54,10 @@ test('persistent image generation defaults on and round trips explicit enablemen
   assert.equal(fresh.formData.imagegen,true)
   const formData={...fresh.formData,cwd:'/workspace'}
   const enabled=generateTemplate(template,formData)
-  assert.equal(enabled.run.persistentAgent.settings.imagegen,true)
+  assert.equal(enabled.persistentAgent.settings.imagegen,true)
   assert.equal(templateForm(template,{manifest:enabled}).formData.imagegen,true)
   const disabled=generateTemplate(template,{...formData,imagegen:false},{manifest:enabled})
-  assert.deepEqual(disabled.run.persistentAgent.settings,{cwd:'/workspace'})
+  assert.deepEqual(disabled.persistentAgent.settings,{cwd:'/workspace'})
   assert.equal(templateForm(template,{manifest:disabled}).formData.imagegen,false)
   assert.throws(()=>generateTemplate(template,{...formData,imagegen:'true'}),/imagegen/)
 })
@@ -72,46 +75,47 @@ test('one-shot image generation is independently configurable for methods and ev
   const enabled=generateTemplate(template,{
     methods:[{...fresh.formData.methods[0],cwd:'/workspace'},
       {...methods.newItem,name:'plain',cwd:'/workspace',imagegen:false}],
-    handleIncomingEvents:true,events:{...fresh.formData.events,cwd:'/workspace'},
+    handleIncomingEvents:true,events:{...fresh.formData.events,cwd:'/workspace',event:'incoming'},
   })
-  assert.deepEqual(enabled.run.agentTasks.settings,{
-    methods:{run:{cwd:'/workspace',imagegen:true},plain:{cwd:'/workspace'}},
-    events:{cwd:'/workspace',imagegen:true},
-  })
+  assert.deepEqual(enabled.agentTasks.settings.triggers,[
+    {method:'run',run:{cwd:'/workspace',imagegen:true}},
+    {method:'plain',run:{cwd:'/workspace'}},
+    {events:'incoming',run:{cwd:'/workspace',imagegen:true}},
+  ])
   const context={manifest:enabled}
   const {formData}=templateForm(template,context)
   assert.deepEqual(formData.methods.map(method=>method.imagegen),[true,false])
   assert.equal(formData.events.imagegen,true)
   const disabled=generateTemplate(template,{...formData,events:{...formData.events,imagegen:false}},context)
-  assert.deepEqual(disabled.run.agentTasks.settings.events,{cwd:'/workspace'})
+  assert.deepEqual(disabled.agentTasks.settings.triggers.at(-1),{events:'incoming',run:{cwd:'/workspace'}})
   assert.equal(templateForm(template,{manifest:disabled}).formData.events.imagegen,false)
 })
 
 test('file forms resolve each working directory before generating inline settings',()=>{
-  const context={file:'/workspace/app/app.json',manifest:{run:{tasks:{executors:{mode:'oneShot'},
-    settings:{methods:{build:{cwd:'src'}},events:{}}}}}}
+  const context={configuration:'tasks',file:'/workspace/app/app.json',manifest:{tasks:{
+    settings:{triggers:[{method:'build',run:{cwd:'src'}},{events:'incoming',run:{}}]}}}}
   const {formData}=templateForm('agentTasks',context,models)
   assert.equal(formData.methods[0].cwd,'/workspace/app/src')
   assert.equal(formData.events.cwd,'/workspace/app')
-  assert.throws(()=>generateTemplate('agentTasks',{...formData,events:{cwd:'relative'}},context,models),/cwd/)
+  assert.throws(()=>generateTemplate('agentTasks',{...formData,events:{...formData.events,cwd:'relative'}},context,models),/cwd/)
 })
 
-test('context threshold round trips and preserves edited and unrelated subscriptions',()=>{
+test('context threshold round trips and preserves unrelated triggers',()=>{
   const template='persistentAgent'
   const formData={cwd:'/workspace',trackContext:true,contextWarning:{enabled:true,percent:12.5}}
   for (const percent of [0,100]) {
     assert.throws(()=>generateTemplate(template,{...formData,contextWarning:{enabled:true,percent}}))
   }
   const manifest=generateTemplate(template,formData)
-  assert.equal(manifest.run.persistentAgent.settings.trackContext,true)
+  assert.equal(manifest.persistentAgent.settings.trackContext,true)
   assert.equal(templateForm(template,{manifest}).formData.contextWarning.percent,12.5)
-  const edited={...manifest.subscriptions[0],priority:10}
-  manifest.subscriptions.unshift(edited)
+  const edited={events:'custom',session:'main'}
+  manifest.persistentAgent.settings.triggers.unshift(edited)
   const changed=generateTemplate(template,{...formData,contextWarning:{enabled:true,percent:40}},{manifest})
-  assert.equal(changed.subscriptions.length,2)
-  assert.deepEqual(changed.subscriptions[0],edited)
+  assert.equal(changed.persistentAgent.settings.triggers.length,2)
+  assert.deepEqual(changed.persistentAgent.settings.triggers[0],edited)
   assert.equal(templateForm(template,{manifest:changed}).formData.contextWarning.percent,40)
   const disabled=generateTemplate(template,{cwd:'/workspace',trackContext:false},{manifest:changed})
-  assert.equal(disabled.run.persistentAgent.settings.trackContext,undefined)
-  assert.deepEqual(disabled.subscriptions,[edited])
+  assert.equal(disabled.persistentAgent.settings.trackContext,undefined)
+  assert.deepEqual(disabled.persistentAgent.settings.triggers,[edited])
 })

@@ -120,7 +120,7 @@ function resultOf(text,validate) {
   return value.result
 }
 
-class Worker {
+export class Worker {
   #incoming = Promise.withResolvers()
   #context
   #session = null
@@ -663,6 +663,10 @@ export class RunnerHost {
     return this.#instanceCallback('instanceExecutor',{appId:job.appId,id:job.id,instanceId:job.instanceId,cwd:job.settings.cwd,callId})
   }
 
+  #reportIssue({appId,instanceId},error) {
+    this.emit('instanceStderr',{appId,instanceId,data:String(error.message ?? error).trimEnd()+'\n'})
+  }
+
   #ownedWorker(meta,session,input,settings,standby=false,cliOutput) {
     const id=randomUUID()
     const {appId,instanceId,profileId,profileAuthId,profileMcpChain}=meta
@@ -701,7 +705,10 @@ export class RunnerHost {
       if (!completed) throw Error(issue ?? 'Codex worker stopped before the turn completed')
       if (response?.error) throw Error(response.error.message)
       return response?.result
-    })()
+    })().catch(error=>{
+      if (!stopped || issue) this.#reportIssue(meta,error)
+      throw error
+    })
     // Keep a handler on the preparation task while requests await readiness.
     void done.then(()=>ready.reject(Error('Executor completed')),error=>ready.reject(error)).finally(()=>{
       if (this.#workers.get(id)===worker) this.#workers.delete(id)
@@ -738,6 +745,7 @@ export class RunnerHost {
             return worker
           },
           emit:(event,payload)=>this.emit('appEvent',{appId,instanceId:data.instanceId,event,data:payload}),
+          reportIssue:error=>this.#reportIssue(data,error),
           modelCall:(method,input,settings)=>this.models.call(appId,method,input,settings,
             event=>this.emit('appEvent',{...event,instanceId:data.instanceId})),
           deleteSession:session=>this.instanceServices.deleteSession(appId,session),
@@ -772,36 +780,17 @@ export class RunnerHost {
   }
 
   receive(message) {
-    const {type,job,id} = message
+    const {type,id} = message
     if (type==='instanceExecutorReply') {
       const lease=this.#leases.get(id)
       if (message.error!==undefined) lease?.reject(Error(message.error))
       else lease?.resolve(message.result)
       return
     }
-    if (type === 'dispatch') {
-      const conflict = job.mode === 'persistent' && [...this.#workers.values()].some(w => w.persistent && w.job.appId === job.appId)
-      if (this.#closing || this.#workers.has(job.id) || conflict) {
-        this.emit('exit',{appId:job.appId,id:job.id,startFailed:true,issue:'Codex worker already active or closing'})
-        return
-      }
-      const worker = new Worker(job,this.emit,this.usage,this.models)
-      this.#workers.set(job.id,worker)
-      worker.done = worker.run(this.config,this.prepare).finally(() => this.#workers.delete(job.id))
-      return
-    }
     const worker = this.#workers.get(id)
     if (!worker) return
-    if (type === 'deliver') worker.deliver(message.item)
     if (type === 'stop') worker.stop()
     if (type === 'response') worker.respond(message.requestId,message.response)
-    if (type === 'notify' && typeof message.notification?.cancelled === 'string') worker.cancel(message.notification.cancelled)
-    if (type === 'notify' && typeof message.notification?.interrupt === 'string') void worker.interrupt(message.notification.interrupt)
-    if (type === 'notify' && message.notification?.chat) void worker.query(message.notification.chat)
-    if (type === 'notify' && message.notification?.steer) void worker.steer(message.notification.steer,message.notification.expectedWorkId)
-    if (type === 'reject' && message.message !== 'Call closed') {
-      worker.emit('reply',{workerId:id,id:message.callId,error:{message:message.message}})
-    }
   }
 
   async close() {

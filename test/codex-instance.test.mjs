@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once, EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,25 +10,30 @@ import { RunnerHost } from '../src/host.mjs'
 import { InstanceQueue } from '../src/instance-queue.mjs'
 import { instanceFeatures } from '../src/instance-features.mjs'
 import { ModelControls } from '../src/model.mjs'
+import { deleteSessionStorage, openInstanceQueue } from '../src/instance-storage.mjs'
+import { appStorageKey, sessionStorageDirectory } from '../src/storage-keys.mjs'
 
 const fixture=fileURLToPath(new URL('./fixtures/app-server.mjs',import.meta.url))
 
-async function setup(t,settings,{measure=false,savedHistory}={}) {
+async function setup(t,settings,{measure=false,savedHistory,prepareIssue}={}) {
   const dir=await mkdtemp(join(tmpdir(),'codex-named-'))
   const log=join(dir,'native.jsonl')
   const events=new EventEmitter()
   const published=[]
+  const diagnostics=[]
   const selectors=new Map()
   const models=new ModelControls(async()=>dir,async()=>['original','updated'].map(model=>({
     model,supportedReasoningEfforts:[{reasoningEffort:'high'},{reasoningEffort:'medium'}],
   })),event=>published.push(event))
   const host=new RunnerHost({},async (_config,job)=>{
+    if (prepareIssue) throw Error(prepareIssue)
     const cwd=job.sessionKey ? join(dir,job.sessionKey) : dir
     await mkdir(cwd,{recursive:true})
     return {executable:process.execPath,args:[fixture,log],cwd,env:measure ? {PAPPAI_TEST_SESSION_FILES:'1'} : {},
       threadParams:{cwd},stateFile:join(cwd,'thread.json'),cleanup:async()=>{}}
   },(type,payload)=>{
     if (type==='appEvent') { published.push(payload); events.emit('published') }
+    if (type==='instanceStderr') diagnostics.push(payload)
   },undefined,models,{
     openQueue:async()=>new InstanceQueue(join(dir,'queue.sqlite'),settings),
     readSavedHistory:savedHistory && ((appId,session,data,settings)=>savedHistory(join(dir,session),data,settings)),
@@ -60,9 +65,68 @@ async function setup(t,settings,{measure=false,savedHistory}={}) {
       await new Promise(resolve=>setTimeout(resolve,10))
     }
   }
-  return {call,request,wait,waitUntilSettled,selectors,
+  return {call,request,wait,waitUntilSettled,selectors,diagnostics,
     log:async()=> (await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line))}
 }
+
+test('instance state reports concurrent turn slots and pending work without executor IDs',async t=>{
+  const {call,request,wait}=await setup(t,{maxConcurrentTurns:1})
+  assert.deepEqual(await request('state'),{
+    active:0,slots:{busy:0,limit:1},queue:{pending:0,limit:100},restarting:false,
+  })
+  await call('agent.session.sendMessage',{session:'first',input:'hold'})
+  await wait('agent.session.status.updated',data=>data.status==='working' && data.session==='first')
+  await call('agent.session.sendMessage',{session:'second',input:'hello'})
+  assert.deepEqual(await request('state'),{
+    active:1,slots:{busy:1,limit:1},queue:{pending:1,limit:100},restarting:false,
+  })
+})
+
+test('executor setup failures reach the instance diagnostic stream',async t=>{
+  const {call,diagnostics,waitUntilSettled}=await setup(t,{
+    features:{build:{type:'method',version:'1'}},triggers:[{method:'build',run:{}}],
+  },{prepareIssue:'Fixture could not start'})
+  await assert.rejects(call('build','draft'),/Fixture could not start/)
+  await waitUntilSettled(0)
+  assert.deepEqual(diagnostics,[{appId:'app',instanceId:'binding',data:'Fixture could not start\n'}])
+})
+
+test('default uses the same storage layout as other session names',()=>{
+  const root=tmpdir()
+  assert.equal(sessionStorageDirectory(root,'app','default'),join(root,appStorageKey('app'),'named',appStorageKey('default')))
+})
+
+test('the runner host ignores standalone dispatch from obsolete controllers',async t=>{
+  let prepared=false
+  const host=new RunnerHost({},async()=>{ prepared=true },()=>{})
+  t.after(()=>host.close())
+  host.receive({type:'dispatch',job:{id:'old',appId:'app',profileId:'profile',mode:'oneShot',settings:{}}})
+  assert.equal(prepared,false)
+})
+
+test('named storage does not import an old APP thread',{skip:process.platform==='win32'},async t=>{
+  const stateDir=await mkdtemp(join(tmpdir(),'codex-instance-storage-'))
+  t.after(()=>rm(stateDir,{recursive:true,force:true}))
+  const appId='app'
+  const app=join(stateDir,appStorageKey(appId))
+  await mkdir(app,{mode:0o700})
+  const formerThread=join(app,'thread.json')
+  await writeFile(formerThread,'former thread')
+  const queue=await openInstanceQueue({stateDir},appId,{})
+  try {
+    assert.deepEqual(queue.sessions(),[])
+    queue.ensure('default')
+    assert.deepEqual(queue.sessions(),['default'])
+    const named=sessionStorageDirectory(stateDir,appId,'default')
+    assert.equal(named,join(app,'named',appStorageKey('default')))
+    await mkdir(named,{recursive:true,mode:0o700})
+    const currentThread=join(named,'thread.json')
+    await writeFile(currentThread,'new thread')
+    await deleteSessionStorage({stateDir},appId,'default')
+    await assert.rejects(readFile(currentThread),{code:'ENOENT'})
+    assert.equal(await readFile(formerThread,'utf8'),'former thread')
+  } finally { queue.close() }
+})
 
 test('named chats expose model controls and return measured metadata after the worker exits',async t=>{
   const {call,wait,waitUntilSettled,log}=await setup(t,{model:'original',effort:'high'},{measure:true})

@@ -6,7 +6,6 @@ import settingsSchema from '../examples/settings-schema.json' with {type:'json'}
 const object = (properties,required=[]) => ({type:'object',properties,required,additionalProperties:false})
 const string = {type:'string'}
 const schema = {anyOf:[{type:'object'},{type:'boolean'}]}
-const duration = {type:'integer',minimum:1,maximum:2147483647}
 const patternRef = {$ref:'#/$defs/pattern'}
 const pointer = {type:'string',pattern:'^(?:/(?:[^~/]|~[01])*)*$'}
 const pattern = {anyOf:[string,
@@ -22,17 +21,6 @@ const modelSettings = {
 }
 const launchSettings = {...modelSettings,cwd:{type:'string',minLength:1},imagegen:settingsSchema.properties.imagegen}
 const mcp = settingsSchema.properties.mcp
-const method = object({
-  ...launchSettings,
-  description:{type:'string',maxLength:255},version:{type:'string',minLength:1},doc:string,
-  inputSchema:schema,outputSchema:schema,
-})
-const methods = {type:'object',minProperties:1,maxProperties:512,propertyNames:{
-  pattern:'^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$',not:{enum:['agent.getHistory','agent.interrupt','agent.sendMessage','agent.usage.get','agent.usage.clear']},
-},additionalProperties:method}
-const oneShotSettings = {...object({...modelSettings,mcp,methods,events:object(launchSettings)}),
-  anyOf:[{properties:{methods:{}},required:['methods']},{properties:{events:{}},required:['events']}]}
-const variant = (settings,executors) => object({settings,executors},['settings','executors'])
 
 const namePattern = {type:'string',minLength:1}
 const selector = {anyOf:[namePattern,{type:'boolean'}]}
@@ -66,7 +54,7 @@ const instanceSettings = object({
   ]}},
 })
 export const runConfigurationSchema = {
-  type:'object',
+  ...object({settings:instanceSettings},['settings']),
   $defs:{pattern},
   examples:[{settings:{
     cwd:'/workspace',
@@ -79,12 +67,6 @@ export const runConfigurationSchema = {
       {method:'reports.generate',run:{instructions:'Summarize the method input as a report.'}},
     ],
   }}],
-  oneOf:[
-    variant(oneShotSettings,object({mode:{const:'oneShot'},poolSize:{type:'integer',minimum:1,maximum:20},maxLifetimeMs:duration},['mode'])),
-    variant(object({...launchSettings,mcp,trackContext:{type:'boolean'},maxSessionBytes:sessionLimit}),object({mode:{const:'persistent'},idleTimeoutMs:{anyOf:[duration,{type:'null'}]},
-      maxRestarts:{type:'integer',minimum:0,maximum:10}},['mode'])),
-    object({settings:instanceSettings},['settings']),
-  ],
 }
 export const manifestDocumentation = [
   '## Codex runner',

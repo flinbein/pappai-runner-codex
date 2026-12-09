@@ -89,7 +89,7 @@ test('isolated CLI runs Code Mode with APP tools and resumes its thread', {
   t.after(() => { fixture.closeAllConnections(); fixture.close(); });
   const config = {codexExecutablePath:process.env.PAPPAI_TEST_CODEX_CLI, profilesDir,
     stateDir:join(root, 'state'), modelBaseUrl:`http://127.0.0.1:${fixture.address().port}/v1`};
-  const job = {profileId, appId:randomUUID(), mode:'persistent', sandbox:{read:['/'],write:['/'],network:true}};
+  const job = {profileId, appId:randomUUID(), mode:'persistent', sessionKey:'test', sandbox:{read:['/'],write:['/'],network:true}};
   const options = await prepareWorker(config,job);
   t.after(options.cleanup);
   const initial = new AppServer(options, () => {});

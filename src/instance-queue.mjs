@@ -115,6 +115,11 @@ export class InstanceQueue {
     return {active:active.length,ids:active.map(row=>row.id),queued,restarting:false}
   }
 
+  snapshot() {
+    const {active,queued}=this.state()
+    return {slots:{busy:active,limit:this.#maxConcurrentTurns},queue:{pending:queued,limit:queueLimit}}
+  }
+
   enqueue({id,session,track,role='event',...payload}) {
     const json=JSON.stringify(payload)
     if (Buffer.byteLength(json)>workLimit) throw Error('Agent input exceeds 1 MiB')

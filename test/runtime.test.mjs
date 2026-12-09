@@ -13,7 +13,7 @@ const makeJob = (id,fields={}) => ({id,appId:'app',profileId,from:'caller',metho
   data:'hello',settings:{},mode:'oneShot',...fields})
 
 async function harness(t,prepareSpec,makeModelControls) {
-  const { RunnerHost } = await import('../src/host.mjs')
+  const { Worker } = await import('../src/host.mjs')
   const dir = await mkdtemp(join(tmpdir(),'codex-runner-'))
   const stateFile = join(dir,'thread.json'), log = join(dir,'log.jsonl')
   const prepare = prepareSpec ? () => prepareSpec(dir,stateFile) : async () => ({
@@ -24,7 +24,32 @@ async function harness(t,prepareSpec,makeModelControls) {
   const start = () => {
     const messages = [], events = new EventEmitter()
     const models=makeModelControls?.(dir,data=>messages.push({type:'appEvent',payload:data}))
-    const host = new RunnerHost({},prepare,(type,payload) => {messages.push({type,payload}); events.emit('update')},undefined,models)
+    const workers=new Map()
+    const emit=(type,payload)=>{messages.push({type,payload}); events.emit('update')}
+    const host={
+      receive({type,job,id,item,requestId,response,notification}) {
+        if(type==='dispatch'){
+          const worker=new Worker(job,emit,undefined,models)
+          workers.set(job.id,worker)
+          worker.done=worker.run({},prepare).finally(()=>workers.delete(job.id))
+          return
+        }
+        const worker=workers.get(id)
+        if(!worker)return
+        if(type==='stop') worker.stop()
+        if(type==='deliver') worker.deliver(item)
+        if(type==='response') worker.respond(requestId,response)
+        if(notification?.cancelled) worker.cancel(notification.cancelled)
+        if(notification?.interrupt) void worker.interrupt(notification.interrupt)
+        if(notification?.chat) void worker.query(notification.chat)
+        if(notification?.steer) void worker.steer(notification.steer,notification.expectedWorkId)
+      },
+      async close(){
+        const active=[...workers.values()]
+        for(const worker of active)worker.stop()
+        await Promise.all(active.map(worker=>worker.done))
+      },
+    }
     hosts.push(host)
     const wait = async (type,id,matches=payload=>payload.id===id) => {
       const signal = AbortSignal.timeout(prepareSpec ? 30_000 : 5000)

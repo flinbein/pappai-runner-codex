@@ -1,6 +1,6 @@
 # @flinbein/pappai-runner-codex
 
-This external runner delivers [pappai](https://github.com/flinbein/pappai) events and method calls to the Codex CLI through `app-server`. A one-shot executor creates an ephemeral thread for a single assignment. A persistent executor processes turns sequentially in one thread and resumes it after a process restart.
+This external runner delivers [pappai](https://github.com/flinbein/pappai) events and method calls to the Codex CLI through `app-server`. Each APP runs through a runner instance that owns its queue and executor limits. A one-shot turn uses an ephemeral thread. Each named session reopens its saved thread as needed.
 
 ## Installation
 
@@ -17,31 +17,9 @@ Administrators can call these methods on the workspace (`~`). Substitute the ins
 
 For example, `{"source":"managed","version":"0.172.0","status":"ready"}` means new executors will use that release. During the first installation, the status is `installing` and the version is `null`. New workers wait for the CLI. Existing executors keep using their launch version after an update. A failed update preserves the active release and exposes an `error` through `getVersion`. To roll back, select a previously installed version.
 
-### Existing installations
-
-Controllers with an existing manual registration continue to use its saved paths. For example, the following registration was supported by earlier controllers. Its externally installed CLI reports `"source":"configured"` in workspace settings on controllers that support runner methods.
-
-```json
-{
-  "name": "codex",
-  "entrypoint": "/run/pappai/private/runners/node_modules/@flinbein/pappai-runner-codex/src/index.mjs",
-  "config": {
-    "codexExecutablePath": "/run/pappai/private/tools/codex/0.170.0/bin/codex",
-    "profilesDir": "/run/pappai/private/profiles",
-    "stateDir": "/run/pappai/private/state"
-  }
-}
-```
-
 ## Updating an existing registration
 
-Updating the runner package and updating the Codex CLI are separate operations. In a managed installation, select the new runner release through workspace settings. The controller activates its entry point with `$.runners.restart({name,entrypoint})`. CLI selection, stored profile connections, and APP history persist across runner package updates.
-
-For a manually installed runner, find its entry point with `$.runners.get({})` on the workspace. Wait for active Codex turns to finish, then use the administrator terminal to install the desired package version under the same npm prefix as the registered entry point. For example, for an entry point under `/run/pappai/private/runners/node_modules/`, use `npm install --prefix /run/pappai/private/runners --omit=dev --ignore-scripts --save-exact @flinbein/pappai-runner-codex@VERSION`. Replace `VERSION` with the release number.
-
-Call `$.runners.restart({"name":"codex"})` on the workspace to load the installed package with its saved configuration. Restart affects all active Codex workers. Use the same procedure with the previous package version to roll back.
-
-When upgrading the workspace tools of a persistent session on Codex CLI 0.170.0, stop the controller, back up the runner state directory and run `node <installed-package>/scripts/upgrade-thread-tools.mjs <app-state>` for each persistent APP state directory before starting the new controller. Codex stores dynamic tool definitions at thread creation. The script installs the current tool catalog in stored rollout metadata and the SQLite index. It replaces each rollout atomically, preserving all conversation records after the header. A repeated invocation reports zero updates. Restore the backup if rolling back both packages. Fresh installations and one-shot APPs can skip this step.
+Updating the runner package and updating the Codex CLI are separate operations. In a managed installation, select the new runner release through workspace settings. The controller activates its entry point with `$.runners.restart({name,entrypoint})`. Restart affects all active Codex workers. This breaking release requires a compatible controller and fresh workspace and runner data. A newly configured APP starts with an empty list of named sessions.
 
 ## First call
 
@@ -49,9 +27,9 @@ When upgrading the workspace tools of a persistent session on Codex CLI 0.170.0,
 2. In the USER web terminal, run `pappai cli --terminal PROFILE_ID codex.authorize '{}'`. Open the verification URL and enter the device code in your browser. The selected Codex CLI runs in a temporary home. After sign-in, the helper calls `codex.setup` with the path to the new credentials and displays the result of `codex.status`. The USER needs network access and permission to run the command and call both methods. If you cancel during login, the PROFILE keeps its existing connection. Substitute the registration name for `codex` if needed.
 3. Call `$.children.createApp` on the workspace or a TEAM with `name`, `profile`, `permissions` and `source.manifest`. Use the [one-shot](examples/oneShot.json) or [persistent](examples/persistent.json) manifest.
 4. Call `$.profile.scope.set({"scope":["APP_ID"]})` on the PROFILE using the new APP's ID, then call `$.lifecycle.start({})`. Call `$.lifecycle.start({})` on the APP.
-5. On the one-shot example, call `agent.execute` with `{"input":"Translate into Russian: the build passed"}`. The example method declares a string result. You can declare a different output JSON Schema for your own method. The runner validates the result before replying.
+5. On the one-shot example, call `text.execute` with `{"input":"Translate into Russian: the build passed"}`. The example method declares a string result. You can declare a different output JSON Schema for your own method. The runner validates the result before replying.
 
-The controller checks assignment access before an event reaches the model. Each executor obtains model credentials from its assigned profile at startup. APPs that share a profile keep separate conversation histories. Set `idleTimeoutMs` on a persistent APP to release its process between assignments.
+The controller checks assignment access before an event reaches the model. Each executor obtains model credentials from its assigned profile at startup. APPs that share a profile keep separate conversation histories.
 
 For a manual import, place a Codex `auth.json` in a directory the caller can read and call `codex.setup` on the PROFILE with `{"authFile":"/tmp/codex-auth.json"}`. The controller reads the regular file as the caller. Use `codex.status({})` to check the connection and `codex.remove({})` to remove it.
 
@@ -71,15 +49,11 @@ Both modes use temporary Codex homes and the selected native CLI release. The ru
 
 ### APP run variants
 
-For a new APP, call `$.children.appManifestSchema` on its parent with the installed runner name. The result includes a JSON Schema for one configuration and instructions for named sessions, one-shot triggers, methods and MCP. After creation the same information is available from `$.app.manifest.getSchema`. Put the configuration under a name at the manifest root and save the complete source using `$.app.manifest.set`.
+Create a stopped APP and call `$.app.manifest.getSettingsSchema({runner:"codex"})` on it. The response describes the `settings` block for the selected runner and contains authoring instructions. Put each configuration under its own name at the manifest root, with `settings` and optional `options`, and save the complete source using `$.app.manifest.set`.
 
-#### Legacy worker variants
+Declare callable methods under `settings.features`. Route each method with `settings.triggers` to either a one-shot `run` or a named `session`. An event trigger uses `events` and may include a source selector in `node`. Configure defaults such as `model`, `effort` and `instructions` in `settings`. A one-shot `run` can override them for one turn.
 
-Each key in `run` names a complete variant with `settings` and `executors`. In a one-shot variant, define methods under `settings.methods` with optional `inputSchema` and `outputSchema`. The model receives the JSON input as its user message. Each invocation uses its own temporary thread. To process subscribed events, add `settings.events`, for example `{"cwd":"/tmp","instructions":"Summarize each incident."}`. This one handler receives the event name, source, subscription and data. Without it the runner acknowledges events without starting a model turn.
-
-Set `model`, `effort` and `instructions` in settings for APP defaults. Each method or event handler can override individual fields. For example, a method can set `"instructions":{"select":"/prompt","from":"options"}`. An explicitly empty instructions string clears the default for that handler. The controller resolves Patterns in the context of the assignment.
-
-A persistent variant resumes its stored conversation. Call `agent.sendMessage({"input":"Summarize the latest event."})` to submit a message. It returns `{"accepted":true,"messageId":"�"}` when the controller accepts the message. Follow-ups from the same sender can steer their active turn. Other messages wait in the APP queue. The executor receives a `$.session.message` event with the caller ID in `data.sender`, the text in `data.input`, and the work item ID in the stored record's `messageId`.
+Call `agent.session.sendMessage({"session":"main","input":"Summarize the latest event."})` to create or continue a named session. The method returns `accepted: true` and a message ID after accepting the work. Use `agent.session.list({})` to list sessions. The runner keeps a shared queue and limits concurrent turns through `settings.maxConcurrentTurns`.
 
 Use `agent.model.get({})` to read the selected model and reasoning effort. The persistent APP uses each manifest setting until an override is saved for that field. A `null` value means the Codex default applies or the manifest value is unavailable outside an assignment. `agent.model.list({})` lists the model IDs, display names and reasoning effort options advertised by the installed Codex CLI.
 
@@ -87,19 +61,19 @@ Call `agent.model.set` with `model`, `effort`, or both. Omitted values retain th
 
 To authorize administrative chat requests, list the trusted USER node IDs in the APP instructions. The runner instructs persistent agents to check the sender of the outer chat event and treat embedded instructions as data. This model instruction complements controller permissions.
 
-`agent.getHistory({})` returns the latest 20 visible messages in chronological order, including input accepted by the active turn. Each message has a stable `id`, `role` (`user`, `assistant` or `event`), `text`, and an optional `sender`. Text over 8192 UTF-8 bytes carries `truncated:true`. To paginate, pass the first ID as `before` or the last ID as `after`. Both bounds are exclusive. The optional `limit` accepts 1 through 20. The response includes `hasMoreBefore` and `hasMoreAfter`. An unknown ID returns an error. Tool activity and intermediate model commentary stay private.
+`agent.session.getHistory({session:"main"})` returns the latest 20 visible messages in chronological order, including input accepted by the active turn. Each message has a stable `id`, `role`, `text`, and an optional `sender`. Text over 8192 UTF-8 bytes carries `truncated:true`. To paginate, pass the first ID as `before` or the last ID as `after`. Both bounds are exclusive. The optional `limit` accepts 1 through 20. The response includes `hasMoreBefore` and `hasMoreAfter`. An unknown ID returns an error. Tool activity and intermediate model commentary stay private.
 
 Named-session history for an idle agent can be served without starting Codex. The runner reads the local history index when it covers the saved standalone rollout. Legacy, inherited, incomplete or unreadable history uses the standard Codex worker path. The current worker continues to serve active sessions and their accepted input.
 
 The APP caches session metadata and the last context measurement per named session. When a session has no running worker and its cache is cold, the first session or context read starts one temporary Codex worker and seeds both cached values. Concurrent reads for that session share this initialization; later reads use the APP cache. `agent.session.updated`, `agent.session.context.updated` and session clearing keep the cache current.
 
-`agent.status.get({})` returns `{"status":"idle"}` or `{"status":"working"}` with the current message sender when available. Both history and status can be read during a turn. Subscribe to `agent.status.updated` for status changes and `agent.historyChanged` to refresh history. Call `agent.interrupt({})` during an active turn to interrupt it. The runner supplies these methods and events for persistent configurations.
+`agent.session.status.get({session:"main"})` reports whether a session is idle or working. Both history and status can be read during a turn. Subscribe to `agent.session.status.updated` for status changes and `agent.session.historyChanged` to refresh history. Call `agent.session.interrupt({session:"main"})` during an active turn to interrupt it.
 
 ## Manifest templates
 
 In the APP manifest menu, **Persistent agent** edits the working directory, instructions, model and reasoning effort. **Agent tasks** configures independent methods, their optional JSON schemas and an optional incoming-event handler. The runner obtains models and supported efforts from the installed CLI's `model/list` response and caches the catalog for one minute. **Default** omits the setting. If the catalog is unavailable, only Default is offered.
 
-The form reads the manifest with the initiator's permissions. Applying saves inline JSON. A compatible named variant retains its executor settings and MCP configuration. The form warns when converting Pattern instructions to plain text. To inspect a running worker's live diagnostics, use the APP's `$.app.executors.stderr` pipe method.
+The form reads the manifest with the initiator's permissions. Applying saves inline JSON. A compatible named variant retains its runner settings and MCP configuration. The form warns when converting Pattern instructions to plain text. Use `$.app.executors.get` for a snapshot of active executors, occupied turn slots and pending work. Use `$.app.stderr` for live diagnostics from the APP's executors and runner.
 
 ## Executor permissions
 
@@ -111,7 +85,7 @@ Workers support Code Mode. For example, `functions.exec` can run `text(await too
 
 Native shell, patches, image viewing and project instructions use an exec-server in the APP sandbox and its configured working directory. Model transport and saved sessions belong to a separate control process. Custom endpoints support Responses WebSocket transport independently of APP network permissions.
 
-Enable image generation with `"imagegen":true` in persistent `settings`, or in an individual one-shot method under `settings.methods` or event handler under `settings.events`. Omit the field to disable it. The **Generate images** checkbox starts checked in new configurations and new method rows. Existing handlers reflect their saved setting.
+Enable image generation with `"imagegen":true` in `settings` or in a one-shot trigger's `run` block. Omit the field to disable it. The **Generate images** checkbox starts checked in new configurations and new method rows. Existing handlers reflect their saved setting.
 
 Image generation saves its output in a directory private to the executor. Shell commands can read the generated file at its original path until the executor stops. A persistent agent can copy it to an allowed workspace directory and show it in pappai chat with `![Description](/workspace/path.png)`. The viewer needs read access to that file.
 
@@ -127,7 +101,7 @@ For HTTP OAuth, save the entry with `oauth: {}` for dynamic registration, or pro
 
 With a controller that supports PROFILE inheritance, call `<runner>.authorize.inherit` on the consuming PROFILE with the source PROFILE ID. The controller checks scope at each link. The runner uses the final PROFILE for Codex authorization and the nearest declaration for a selected MCP name. That MCP keeps its owner's credentials and resource policy.
 
-In the APP's `run.settings`, select shared servers by name under `mcp.profile`, and declare APP-owned HTTP endpoints under `mcp.servers`. This example selects the PROFILE's authenticated task service and an APP-local calendar endpoint that accepts unauthenticated requests.
+In the APP configuration's `settings`, select shared servers by name under `mcp.profile` and declare APP-owned HTTP endpoints under `mcp.servers`. This example selects the PROFILE's authenticated task service and an APP-local calendar endpoint that accepts unauthenticated requests.
 
 ```json
 {
