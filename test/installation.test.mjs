@@ -88,6 +88,7 @@ test('the host announces methods and replies during bootstrap', {timeout:10000},
   });
   assert.equal(ready.kind,'codex');
   assert.equal(ready.appInstances,true);
+  assert.equal(ready.appExecutorSnapshot,true);
   assert.equal(ready.runConfigurationSchema.properties.settings.type,'object');
   assert.deepEqual(Object.keys(ready.methods).sort(),['getVersion','installCodex']);
   assert.equal(ready.profileTerminalMethods.authorize.terminal,true);
