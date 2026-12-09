@@ -137,8 +137,8 @@ process.on('message', message => {
 process.on('disconnect',close)
 process.on('SIGTERM',close)
 process.on('SIGINT',close)
-send('runnerReady',{kind:'codex',nodeCleanup:true,profileMcp:true,runConfigurationSchema,appMethods:usageMethods,methods:runnerMethods,profileTerminalMethods,
-  ...(patternModule && {appInstances:true,instanceFeatures,conditionalInstanceFeatures,manifestDocumentation}),
+send('runnerReady',{kind:'codex',nodeCleanup:true,profileMcp:true,methods:runnerMethods,profileTerminalMethods,
+  ...(patternModule && {appInstances:true,runConfigurationSchema,instanceFeatures,conditionalInstanceFeatures,manifestDocumentation,appMethods:usageMethods}),
   profileDocuments:profileDocuments(config.runnerName),profileMethodDocs,
   appDocuments:{agent:{version:'1',description:'Methods and events for managing a Codex agent.',
     doc:'Read the features advertised by this APP to see which agent operations are available. Persistent agents also expose chat and session controls.'},

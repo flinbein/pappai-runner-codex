@@ -78,7 +78,8 @@ test('the host announces methods and replies during bootstrap', {timeout:10000},
   const native=process.env.PAPPAI_TEST_CODEX_CLI;
   const child = fork(new URL('../src/index.mjs',import.meta.url),[],{
     env:{...process.env,PAPPAI_RUNNER_DIR:'',PAPPAI_RUNNER_CONFIG:JSON.stringify({codexExecutablePath:native}),
-      PAPPAI_RUNNER_NAME:'second'},stdio:['ignore','ignore','inherit','ipc'],
+      PAPPAI_RUNNER_NAME:'second',PAPPAI_PATTERN_MODULE:'data:text/javascript,export function patternResolver() {}'},
+    stdio:['ignore','ignore','inherit','ipc'],
   });
   t.after(() => child.kill());
   const ready = await new Promise((resolve,reject) => {
@@ -86,6 +87,7 @@ test('the host announces methods and replies during bootstrap', {timeout:10000},
     child.on('message',msg => { if (msg.type==='runnerReady') {clearTimeout(timer); resolve(msg.payload);} });
   });
   assert.equal(ready.kind,'codex');
+  assert.equal(ready.appInstances,true);
   assert.equal(ready.runConfigurationSchema.properties.settings.type,'object');
   assert.deepEqual(Object.keys(ready.methods).sort(),['getVersion','installCodex']);
   assert.equal(ready.profileTerminalMethods.authorize.terminal,true);

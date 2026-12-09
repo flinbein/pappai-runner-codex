@@ -15,12 +15,13 @@ import { appStorageKey, sessionStorageDirectory } from '../src/storage-keys.mjs'
 
 const fixture=fileURLToPath(new URL('./fixtures/app-server.mjs',import.meta.url))
 
-async function setup(t,settings,{measure=false,savedHistory,prepareIssue}={}) {
+async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserveIssue}={}) {
   const dir=await mkdtemp(join(tmpdir(),'codex-named-'))
   const log=join(dir,'native.jsonl')
   const events=new EventEmitter()
   const published=[]
   const diagnostics=[]
+  const exits=[]
   const selectors=new Map()
   const models=new ModelControls(async()=>dir,async()=>['original','updated'].map(model=>({
     model,supportedReasoningEfforts:[{reasoningEffort:'high'},{reasoningEffort:'medium'}],
@@ -34,10 +35,11 @@ async function setup(t,settings,{measure=false,savedHistory,prepareIssue}={}) {
   },(type,payload)=>{
     if (type==='appEvent') { published.push(payload); events.emit('published') }
     if (type==='instanceStderr') diagnostics.push(payload)
+    if (type==='exit') exits.push(payload)
   },undefined,models,{
     openQueue:async()=>new InstanceQueue(join(dir,'queue.sqlite'),settings),
     readSavedHistory:savedHistory && ((appId,session,data,settings)=>savedHistory(join(dir,session),data,settings)),
-    reserve:async()=>({}),
+    reserve:async()=>{if(reserveIssue) throw Error(reserveIssue); return {}},
     replaceSelectors:async(session,change)=>{ if (change) selectors.set(session,change); else selectors.delete(session) },
     deleteSession:async name=>rm(join(dir,name),{recursive:true,force:true}),
     cwd:(_dir,path)=>path ?? '/workspace',
@@ -65,7 +67,7 @@ async function setup(t,settings,{measure=false,savedHistory,prepareIssue}={}) {
       await new Promise(resolve=>setTimeout(resolve,10))
     }
   }
-  return {call,request,wait,waitUntilSettled,selectors,diagnostics,
+  return {call,request,wait,waitUntilSettled,selectors,diagnostics,exits,
     log:async()=> (await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line))}
 }
 
@@ -82,13 +84,22 @@ test('instance state reports concurrent turn slots and pending work without exec
   })
 })
 
-test('executor setup failures reach the instance diagnostic stream',async t=>{
-  const {call,diagnostics,waitUntilSettled}=await setup(t,{
-    features:{build:{type:'method',version:'1'}},triggers:[{method:'build',run:{}}],
-  },{prepareIssue:'Fixture could not start'})
+test('executor setup failures reach the controller once, through the executor exit',async t=>{
+  const settings={features:{build:{type:'method',version:'1'}},triggers:[{method:'build',run:{}}]}
+  const {call,diagnostics,exits,waitUntilSettled}=await setup(t,settings,{prepareIssue:'Fixture could not start'})
   await assert.rejects(call('build','draft'),/Fixture could not start/)
   await waitUntilSettled(0)
-  assert.deepEqual(diagnostics,[{appId:'app',instanceId:'binding',data:'Fixture could not start\n'}])
+  assert.deepEqual(exits.map(({appId,issue})=>({appId,issue})),[{appId:'app',issue:'Fixture could not start'}])
+  assert.deepEqual(diagnostics,[])
+})
+
+test('executor reservation failures reach the instance diagnostic stream',async t=>{
+  const settings={features:{build:{type:'method',version:'1'}},triggers:[{method:'build',run:{}}]}
+  const {call,diagnostics,exits,waitUntilSettled}=await setup(t,settings,{reserveIssue:'Fixture could not reserve an executor'})
+  await assert.rejects(call('build','draft'),/Fixture could not reserve an executor/)
+  await waitUntilSettled(0)
+  assert.deepEqual(exits,[])
+  assert.deepEqual(diagnostics,[{appId:'app',instanceId:'binding',data:'Fixture could not reserve an executor\n'}])
 })
 
 test('default uses the same storage layout as other session names',()=>{

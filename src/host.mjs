@@ -706,7 +706,7 @@ export class RunnerHost {
       if (response?.error) throw Error(response.error.message)
       return response?.result
     })().catch(error=>{
-      if (!stopped || issue) this.#reportIssue(meta,error)
+      if (!stopped && !issue) this.#reportIssue(meta,error)
       throw error
     })
     // Keep a handler on the preparation task while requests await readiness.
