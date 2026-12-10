@@ -463,14 +463,17 @@ test('a methods-only agent acknowledges an event without starting Codex',async t
 
 test('workspace tools forward requests as the assigned APP',async t => {
   const h=await harness(t), {host,wait,messages}=h.start()
+  const identity={id:'app',parentId:'team',type:'app',name:'Support Agent'}
   const cases=[
-    ['me','me',{}],
+    ['me','me',{},{},identity,identity],
+    ['me','me',{},{mode:'persistent',instanceId:'instance',sessionKey:'support/онлайн'},identity,
+      {...identity,session:'support/онлайн'}],
     ['call','call',{node:'target',method:'cmd',data:{},restrictPermissions:['user-id','team-id'],
-      read:['/tmp/in'],write:['/tmp/edit'],create:['/tmp/out/']}],
+      read:['/tmp/in'],write:['/tmp/edit'],create:['/tmp/out/']},{},{ok:true},{ok:true}],
   ]
-  for (const [index,[tool,method,params]] of cases.entries()) {
+  for (const [index,[tool,method,params,fields,result,expected]] of cases.entries()) {
     const id='tools-'+index
-    host.receive({type:'dispatch',job:makeJob(id,{data:{tool:'pappai_'+tool,params}})})
+    host.receive({type:'dispatch',job:makeJob(id,{...fields,data:{tool:'pappai_'+tool,params}})})
     const signal=AbortSignal.timeout(5000)
     let request
     while (!(request=messages.find(e=>e.type==='request' && e.payload.workerId===id))) {
@@ -488,8 +491,9 @@ test('workspace tools forward requests as the assigned APP',async t => {
       assert.equal(validate({...params,restrictPermissions:'user-id'}),false)
       assert.equal(validate({...params,create:Array(129).fill('/tmp/out')}),false)
     }
-    host.receive({type:'response',id,requestId:request.payload.id,response:{result:{ok:true}}})
-    assert.equal((await wait('reply',id)).result,'{"ok":true}')
+    host.receive({type:'response',id,requestId:request.payload.id,response:{result}})
+    assert.deepEqual(JSON.parse((await wait('reply',id)).result),expected)
+    if (fields.mode==='persistent') host.receive({type:'stop',id})
     await wait('exit',id)
   }
 })

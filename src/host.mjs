@@ -198,7 +198,10 @@ export class Worker {
         return {success:true,contentItems:[{type:'inputText',text:JSON.stringify({path:response.result.path})}]}
       }
       const error = Object.hasOwn(response,'error')
-      let text = error ? String(response.error?.message ?? 'Workspace request failed') : JSON.stringify(response.result ?? null)
+      const {sessionKey} = this.job
+      const result = !error && method === 'me' && sessionKey !== undefined
+        ? {...response.result,session:sessionKey} : response.result
+      let text = error ? String(response.error?.message ?? 'Workspace request failed') : JSON.stringify(result ?? null)
       if (error && method==='call' && text==='Method requires a stream')
         text+=': inspect the feature with pappai_help, then run pappai cli --terminal NODE METHOD [JSON] or pappai cli --pipe NODE METHOD [JSON].'
       if (Buffer.byteLength(text) > 1024 * 1024) return {success:false,contentItems:[{type:'inputText',text:'Workspace result exceeds 1 MiB'}]}

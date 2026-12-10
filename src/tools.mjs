@@ -3,7 +3,7 @@ const filter = {anyOf:[string,{type:'array',items:string}]}
 const timeoutMs = {type:'integer',minimum:1,maximum:86400000}
 const filePaths = {type:'array',items:string,maxItems:128}
 const definitions = [
-  ['me','Return the id, parentId, type and name of the APP making this request.',{},[]],
+  ['me','Return the id, parentId, type and name of the APP making this request, and the session name when running in a named session.',{},[]],
   ['discover','List workspace nodes that this APP can discover. Use their IDs with pappai_help.',{},[]],
   ['help','Read the public contract of a visible node. Set features to true for all names, or select names and request their schema and documentation.',{node:string,
     features:{anyOf:[...filter.anyOf,{const:true}]}, description:{type:'boolean'}, schema:{type:'boolean'}, doc:{type:'boolean'}},['node']],

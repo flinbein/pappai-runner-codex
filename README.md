@@ -57,6 +57,8 @@ Call `agent.session.sendMessage({"session":"main","input":"Summarize the latest 
 
 The `sessionSubscriptions` tool manages subscriptions for the current named session. Use `list` to list names, `get` with a name to read a subscription, `create` with a name and a subscription, and `remove` with a name to delete one. Subscriptions are immutable. To change one, remove it and create it again. Personal subscriptions survive clearing the conversation, and manifest routes apply independently.
 
+`pappai_me({})` includes the current session name as `session` alongside the APP identity. The value is the same key used by `agent.session.sendMessage`. One-shot calls and events omit `session`.
+
 A personal subscription requires an `events` selector. Its optional `description` of up to 4096 characters is available through the tool. Its optional `instruction` of up to 128 characters is delivered with each match. Application events arrive in an `events` array even when there is one event. Each event contains `from`, `event`, `data`, `messageId` and `subscriptionIds`. The shared `subscriptionReasons` map contains the session's own saved instruction for each referenced subscription. An omitted or null instruction appears as null. An empty string is valid. The sender controls the event's `data`.
 
 Removing a subscription removes its reason from pending events for that session. An event stays queued if another subscription or manifest route still accounts for it. Running turns continue. A queued event from an earlier release that did not record its routing reasons stays eligible for delivery after the upgrade.
