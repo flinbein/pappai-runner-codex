@@ -9,6 +9,9 @@ const selectionValue={type:'string',minLength:1,maxLength:128}
 const selected=Object.fromEntries(keys.map(key=>[key,selectionValue]))
 const object=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false})
 const state=object(Object.fromEntries(keys.map(key=>[key,{anyOf:[selectionValue,{type:'null'}]}])),[])
+const sessionState={...state,required:keys}
+const sessionKey={type:'string',minLength:1,maxLength:4096}
+const changedFields={type:'array',items:{enum:keys},minItems:1,uniqueItems:true}
 const list=object({models:{type:'array',items:object({
   id:selectionValue,name:{type:'string'},efforts:{type:'array',items:selectionValue},defaultEffort:selectionValue,
 },['id','name'])}})
@@ -16,24 +19,49 @@ const method=(description,doc,input,output,settingsKeys)=>({type:'method',versio
   schema:{input,output},...(settingsKeys && {settingsKeys})})
 
 export const modelMethods={
-  'agent.model.get':method('Read the persistent agent model settings.',
-    'Returns the selected model and reasoning effort. Null means use the Codex default or that the manifest value is unavailable outside an assignment.',object({}),state,keys),
+  'agent.model.get':method('Read the default model settings for new sessions.',
+    'Returns the APP defaults for model and reasoning effort. New named sessions save their own settings at creation. Null means use the Codex default or that a manifest Pattern needs the first work item.',object({}),state,keys),
   'agent.model.list':method('List the models advertised by Codex.',
     'Returns model IDs, display names and available reasoning effort metadata from the Codex catalog.',object({}),list),
-  'agent.model.set':method('Change the persistent agent model settings.',
-    'Supply a model ID, reasoning effort, or both. Omitted values retain their settings. Supply both when the new model requires a different effort. Changes apply when the next turn starts.',
+  'agent.model.set':method('Change the default model settings for new sessions.',
+    'Supply a model ID, reasoning effort, or both. Omitted values retain their settings. Supply both when the new model requires a different effort. Changes apply to sessions created after this call.',
     {...object(selected,[]),minProperties:1},state,keys),
 }
 
 export const modelFeatures={
-  'agent.model':{type:'document',version:'1',description:'Read and change the persistent agent model and reasoning effort.'},
-  'agent.model.updated':{type:'event',version:'1',description:'The persistent agent model settings changed.',
-    schema:{data:object({previous:state,current:state,changed:{type:'array',items:{enum:keys},minItems:1,uniqueItems:true}})}},
+  'agent.model':{type:'document',version:'1',description:'Manage APP model defaults for future sessions and list available models.'},
+  'agent.model.updated':{type:'event',version:'1',description:'The APP model defaults for future sessions changed.',
+    schema:{data:object({previous:state,current:state,changed:changedFields})}},
+}
+
+export const sessionModelFeatures={
+  'agent.session.model':{type:'document',version:'1',description:'Read and change the model settings of a named session.'},
+  'agent.session.model.get':method('Read a named session’s model settings.',
+    'Returns the saved model and reasoning effort for this session. A null value means there is no saved selection for that field.',
+    object({session:sessionKey}),sessionState),
+  'agent.session.model.set':method('Change a named session’s model settings.',
+    'Supply a model ID, reasoning effort, or both. Supply a model when the saved model is unknown. A new model uses its default effort if no effort was saved or provided. Changes apply at the next turn in this session.',
+    {...object({session:sessionKey,...selected},['session']),minProperties:2},sessionState),
+  'agent.session.model.updated':{type:'event',version:'1',description:'A named session’s model settings changed.',
+    schema:{data:object({session:sessionKey,previous:sessionState,current:sessionState,changed:changedFields})}},
 }
 
 const validValue=value=>typeof value==='string' && value.length>0 && value.length<=selectionValue.maxLength
-const settingsPair=(saved,settings)=>Object.fromEntries(keys.map(key=>[key,saved[key] ??
-  (validValue(settings[key]) ? settings[key] : null)]))
+const settingsPair=(saved,settings)=>Object.fromEntries(keys.map(key=>{
+  const value=saved[key] ?? (typeof settings==='function' ? settings(key) : settings[key])
+  return [key,validValue(value) ? value : null]
+}))
+const changedKeys=(previous,current)=>keys.filter(key=>current[key]!==previous[key])
+
+function validatePair(catalog,current,data) {
+  const model=current.model===null ? [...catalog.values()].find(entry=>entry.isDefault) : catalog.get(current.model)
+  if (!model) throw Error(current.model===null ? 'The Codex catalog has no default model' : 'Unknown Codex model: '+current.model)
+  if (current.effort!==null && !model.efforts?.includes(current.effort)) {
+    const hint=Object.hasOwn(data,'model') && !Object.hasOwn(data,'effort') ? ' Send both model and effort.' : ''
+    throw Error('Reasoning effort '+current.effort+' is unavailable for '+model.id+'.'+hint)
+  }
+  return model
+}
 
 export class ModelControls {
   #pending=new Map()
@@ -111,6 +139,21 @@ export class ModelControls {
     await Promise.allSettled(appIds.map(id=>this.#pending.get(id)))
   }
 
+  async sessionSelection(data) {
+    const fields=Object.keys(data)
+    if (!fields.length || !fields.every(key=>keys.includes(key) && validValue(data[key])))
+      throw Error('Invalid model method arguments')
+    const catalog=await this.#catalog()
+    return previous=>{
+      const current={...previous,...data}
+      if (current.model===null) throw Error('Select a model for this session')
+      if (current.effort===null) current.effort=catalog.get(current.model)?.defaultEffort ?? null
+      const changed=changedKeys(previous,current)
+      if (changed.length) validatePair(catalog,current,data)
+      return {previous,current,changed}
+    }
+  }
+
   async call(appId,method,data,settings={},publish=this.publish) {
     if (!Object.hasOwn(modelMethods,method)) throw Error('Unknown APP method')
     if (!data || typeof data!=='object' || Array.isArray(data)) throw Error('Invalid model method arguments')
@@ -135,16 +178,11 @@ export class ModelControls {
       const saved=this.#read(file)
       const previous=settingsPair(saved,settings)
       const current={...previous,...data}
-      const changed=keys.filter(key=>current[key]!==previous[key])
+      const changed=changedKeys(previous,current)
       if (!changed.length) return current
 
       const catalog=await this.#catalog()
-      const model=current.model===null ? [...catalog.values()].find(entry=>entry.isDefault) : catalog.get(current.model)
-      if (!model) throw Error(current.model===null ? 'The Codex catalog has no default model' : 'Unknown Codex model: '+current.model)
-      if (current.effort!==null && !model.efforts?.includes(current.effort)) {
-        const hint=Object.hasOwn(data,'model') && !Object.hasOwn(data,'effort') ? ' Send both model and effort.' : ''
-        throw Error('Reasoning effort '+current.effort+' is unavailable for '+model.id+'.'+hint)
-      }
+      const model=validatePair(catalog,current,data)
       for (const key of changed) saved[key]=current[key]
       if (saved.model) {
         if (model.defaultEffort) saved.defaultEffort=model.defaultEffort

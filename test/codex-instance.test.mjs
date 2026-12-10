@@ -15,7 +15,7 @@ import { appStorageKey, sessionStorageDirectory } from '../src/storage-keys.mjs'
 
 const fixture=fileURLToPath(new URL('./fixtures/app-server.mjs',import.meta.url))
 
-async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserveIssue,beforeReserve,holdHistory}={}) {
+async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserveIssue,beforeReserve,holdHistory,existingSession}={}) {
   const dir=await mkdtemp(join(tmpdir(),'codex-named-'))
   const log=join(dir,'native.jsonl')
   const historyGate=holdHistory ? join(dir,'history-gate') : undefined
@@ -27,6 +27,11 @@ async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserve
   const models=new ModelControls(async()=>dir,async()=>['original','updated'].map(model=>({
     model,supportedReasoningEfforts:[{reasoningEffort:'high'},{reasoningEffort:'medium'}],
   })),event=>published.push(event))
+  if (existingSession) {
+    const queue=new InstanceQueue(join(dir,'queue.sqlite'),settings)
+    queue.ensure(existingSession)
+    queue.close()
+  }
   const host=new RunnerHost({},async (_config,job)=>{
     if (prepareIssue) throw Error(prepareIssue)
     const cwd=job.sessionKey ? join(dir,job.sessionKey) : dir
@@ -45,8 +50,12 @@ async function setup(t,settings,{measure=false,savedHistory,prepareIssue,reserve
     replaceSelectors:async(session,change)=>{ if (change) selectors.set(session,change); else selectors.delete(session) },
     deleteSession:async name=>rm(join(dir,name),{recursive:true,force:true}),
     cwd:(_dir,path)=>path ?? '/workspace',
-    pattern:({parameters})=>pattern=>typeof pattern==='string' ? pattern :
-      pattern.select.slice(1).split('/').reduce((value,key)=>value[key],parameters),
+    pattern:({parameters})=>pattern=>{
+      if (typeof pattern==='string') return pattern
+      const value=pattern.select.slice(1).split('/').reduce((entry,key)=>entry?.[key],parameters)
+      if (value===undefined) throw Error('Pattern selection unavailable')
+      return value
+    },
   })
   t.after(async()=>{ await host.close(); await rm(dir,{recursive:true,force:true}) })
   const request=(operation,data={})=>host.instanceRequest(operation,{appId:'app',...data})
@@ -199,6 +208,65 @@ test('named chats expose model controls and return measured metadata after the w
   const started=(await log()).find(entry=>entry.method==='turn/start')
   assert.equal(started.params.model,'updated')
   assert.equal(started.params.effort,'medium')
+})
+
+test('named sessions keep their own model settings through restart and take APP defaults at creation',async t=>{
+  const settings={model:'original',effort:'high',triggers:[{events:'incoming',session:'events'}]}
+  const {call,request,wait,waitUntilSettled,log}=await setup(t,settings,{existingSession:'legacy'})
+  const get=session=>call('agent.session.model.get',{session})
+  const set=(session,pair)=>call('agent.session.model.set',{session,...pair})
+  const original={model:'original',effort:'high'}
+  const updated={model:'updated',effort:'medium'}
+  assert.deepEqual(await get('legacy'),{model:null,effort:null})
+  await assert.rejects(get('missing'),/does not exist/)
+  await call('agent.session.sendMessage',{session:'chat',input:'first'})
+  assert.deepEqual(await get('chat'),original)
+  await call('agent.model.set',updated)
+  await request('event',{input:{id:'event',from:'app',event:'incoming',data:{}}})
+  assert.deepEqual(await get('events'),updated)
+  assert.deepEqual(await get('chat'),original)
+  assert.deepEqual(await get('legacy'),{model:null,effort:null})
+  await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='chat')
+  await wait('agent.session.status.updated',data=>data.status==='idle' && data.session==='events')
+  await waitUntilSettled(0)
+  await assert.rejects(set('chat',{effort:'unsupported'}),/unavailable/)
+  assert.deepEqual(await get('chat'),original)
+  assert.deepEqual(await set('legacy',updated),updated)
+  assert.deepEqual(await set('chat',{effort:'medium'}),{...original,effort:'medium'})
+  const change=await wait('agent.session.model.updated',data=>data.session==='chat')
+  assert.deepEqual(change,{session:'chat',previous:original,current:{...original,effort:'medium'},changed:['effort']})
+  await request('stop')
+  await request('configure',{instanceId:'binding',profileId:'profile',configuration:{settings,options:{}}})
+  await request('resume')
+  assert.deepEqual(await get('chat'),{...original,effort:'medium'})
+  assert.deepEqual(await get('legacy'),updated)
+  await call('agent.session.sendMessage',{session:'chat',input:'next'})
+  await waitUntilSettled(0)
+  const turns=(await log()).filter(entry=>entry.method==='turn/start')
+  assert.equal(turns.length,3)
+  assert.deepEqual(turns.map(({params})=>[params.model,params.effort]).sort(),
+    [['original','high'],['original','medium'],['updated','medium']])
+  await call('agent.session.clear',{session:'chat'})
+  assert.deepEqual(await get('chat'),{...original,effort:'medium'})
+  await call('agent.session.delete',{session:'chat'})
+  await call('agent.session.sendMessage',{session:'chat',input:'recreated'})
+  assert.deepEqual(await get('chat'),updated)
+})
+
+test('model Patterns use the first work item unless an APP default overrides the field',async t=>{
+  const {call,request}=await setup(t,{
+    model:{from:'parameters',select:'/data/model'},
+    effort:'high',
+    triggers:[{events:'incoming',session:'events'}],
+  })
+  assert.deepEqual(await call('agent.model.get',{}),{model:null,effort:'high'})
+  await request('event',{input:{id:'event',from:'app',event:'incoming',data:{model:'original'}}})
+  const get=session=>call('agent.session.model.get',{session})
+  assert.deepEqual(await get('events'),{model:'original',effort:'high'})
+  await call('agent.model.set',{model:'updated',effort:'medium'})
+  await call('agent.session.sendMessage',{session:'chat',input:'first'})
+  assert.deepEqual(await get('chat'),{model:'updated',effort:'medium'})
+  assert.deepEqual(await get('events'),{model:'original',effort:'high'})
 })
 
 test('named chats run independently, accept event triggers, resume history and delete a session',async t=>{

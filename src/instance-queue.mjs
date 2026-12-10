@@ -29,6 +29,11 @@ export class InstanceQueue {
         PRAGMA busy_timeout=1000;
         PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS sessions(key TEXT PRIMARY KEY) STRICT;
+        CREATE TABLE IF NOT EXISTS session_models(
+          session TEXT PRIMARY KEY REFERENCES sessions(key) ON DELETE CASCADE,
+          model TEXT,
+          effort TEXT
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS session_subscriptions(
           session TEXT PRIMARY KEY REFERENCES sessions(key) ON DELETE CASCADE,
           payload TEXT NOT NULL
@@ -83,6 +88,16 @@ export class InstanceQueue {
     return !!this.#db.prepare('SELECT 1 FROM sessions WHERE key=?').get(session)
   }
 
+  sessionModel(session) {
+    const row=this.#db.prepare('SELECT model,effort FROM session_models WHERE session=?').get(session)
+    return {model:row?.model ?? null,effort:row?.effort ?? null}
+  }
+
+  setSessionModel(session,{model,effort}) {
+    this.#db.prepare(`INSERT INTO session_models(session,model,effort) VALUES(?,?,?)
+      ON CONFLICT(session) DO UPDATE SET model=excluded.model,effort=excluded.effort`).run(session,model,effort)
+  }
+
   configure({maxSessions=100,maxConcurrentTurns=10}={}) {
     this.#maxSessions=maxSessions
     this.#maxConcurrentTurns=maxConcurrentTurns
@@ -125,11 +140,12 @@ export class InstanceQueue {
       session ?? null,JSON.stringify(payload),id)
   }
 
-  #ensure(session) {
+  #ensure(session,initialModel) {
     if (this.has(session)) return
     if (this.#db.prepare('SELECT count(*) AS total FROM sessions').get().total>=this.#maxSessions)
       throw Error('APP session limit reached')
     this.#db.prepare('INSERT INTO sessions(key) VALUES(?)').run(session)
+    if (initialModel) this.setSessionModel(session,initialModel())
   }
 
   ensure(session) {
@@ -149,12 +165,12 @@ export class InstanceQueue {
     return {slots:{busy:active,limit:this.#maxConcurrentTurns},queue:{pending:queued,limit:queueLimit}}
   }
 
-  enqueue({id,session,track,role='event',...payload},now=Date.now()) {
+  enqueue({id,session,track,role='event',...payload},now=Date.now(),initialModel) {
     const json=JSON.stringify(payload)
     if (Buffer.byteLength(json)>workLimit) throw Error('Agent input exceeds 1 MiB')
     this.#atomic(()=>{
       if (this.state().queued>=queueLimit) throw Error('APP queue is full')
-      if (session!==undefined) this.#ensure(session)
+      if (session!==undefined) this.#ensure(session,initialModel)
       const due=isBatchable(session,role,payload.batchKey) ? this.#batchDeadline(session,payload.batchKey,now) : null
       this.#db.prepare("INSERT INTO work(id,session,track,role,state,payload,batch_due) VALUES(?,?,?,?,'pending',?,?)")
         .run(id,session ?? null,track ?? null,role,json,due)

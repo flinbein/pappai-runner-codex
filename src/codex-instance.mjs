@@ -11,7 +11,8 @@ addFormats(ajv)
 const validSubscriptions=ajv.compile(runtimeSubscriptionsSchema)
 const validSubscriptionRequest=ajv.compile(sessionSubscriptionRequestSchema)
 const emptyHistory={messages:[],hasMoreBefore:false,hasMoreAfter:false}
-const launchKeys=['cwd','model','effort','instructions','env','imagegen']
+const launchKeys=['cwd','instructions','imagegen']
+const oneShotLaunchKeys=[...launchKeys,'model','effort']
 const snapshotFields=new Map([['agent.session.get','session'],['agent.context.get','context']])
 
 function nameMatches(pattern,name) {
@@ -61,6 +62,7 @@ export class CodexInstance {
   #subscriptions=[]
   #sessionSubscriptions=new Map()
   #subscriptionChanges=new Set()
+  #sessionModelWrites=new Map()
   #batchTimer
 
   constructor({settings,options,directory},queue,services) {
@@ -209,15 +211,27 @@ export class CodexInstance {
   }
 
   #expand(item) {
-    return this.services.pattern({configuration:this.settings,options:this.options ?? {},parameters:{
+    return this.services.pattern({configuration:this.settings,options:this.options ?? {},parameters:item ? {
       id:item.id,caller:item.from,from:item.from,
       ...(item.method ? {method:item.method,input:item.data} : {event:item.event,data:item.data}),
-    }})
+    } : {}})
   }
 
-  #launch(item,run={}) {
+  #modelSettings(item) {
     const expand=this.#expand(item)
-    const launch=Object.fromEntries(launchKeys.filter(key=>key!=='env'&&(Object.hasOwn(run,key)||Object.hasOwn(this.settings,key)))
+    return key=>{
+      if (!Object.hasOwn(this.settings,key)) return
+      try { return expand(this.settings[key]) }
+      catch (error) {
+        if (item || error.message!=='Pattern selection unavailable') throw error
+      }
+    }
+  }
+
+  #launch(item,run={},session) {
+    const expand=this.#expand(item)
+    const keys=session===undefined ? oneShotLaunchKeys : launchKeys
+    const launch=Object.fromEntries(keys.filter(key=>Object.hasOwn(run,key)||Object.hasOwn(this.settings,key))
       .map(key=>[key,key==='imagegen' ? run[key] ?? this.settings[key] : expand(run[key] ?? this.settings[key])]))
     launch.env=Object.fromEntries(Object.entries({...this.settings.env,...run.env}).map(([name,value])=>[name,expand(value)]))
     launch.cwd=this.services.cwd(this.directory,launch.cwd)
@@ -232,7 +246,7 @@ export class CodexInstance {
   #enqueue(task) {
     this.#checkAvailable(task.session)
     this.#pump()
-    this.queue.enqueue(task)
+    this.queue.enqueue(task,undefined,()=>this.services.modelDefaults(this.#modelSettings(task.item)))
     this.#pump()
   }
 
@@ -255,7 +269,7 @@ export class CodexInstance {
         const {deadline,item}=task
         if (deadline && deadline<=Date.now()) throw Error('Call timed out before the turn started')
         const input=task.batch ? {...item,batchEvents:members.map(member=>member.item)} : item
-        work=this.services.run({...task,item:input},this.#launch(item,task.run))
+        work=this.services.run({...task,item:input},this.#launch(item,task.run,task.session))
       } catch (error) {
         this.services.reportIssue?.(error)
         this.queue.finishMany(memberIds)
@@ -338,7 +352,7 @@ export class CodexInstance {
         const page=await this.services.readSavedHistory?.(session,item.data,this.settings)
         if (page!==undefined) return page
       }
-      const worker=await this.services.querySession(session,this.#launch(item))
+      const worker=await this.services.querySession(session,this.#launch(item,undefined,session))
       try {
         this.#rememberSnapshot(session,worker.snapshot?.())
         const result=await worker.query({...item,method:legacy})
@@ -370,6 +384,7 @@ export class CodexInstance {
       }
       const query=this.#queries.get(session)
       if (query) await query.catch(()=>{})
+      await this.#sessionModelWrites.get(session)?.catch(()=>{})
       await this.services.deleteSession(session)
       for (const id of this.queue.delete(session)) {
         this.#calls.get(id)?.reject(Error('Session deleted'))
@@ -422,10 +437,16 @@ export class CodexInstance {
     const {method,data}=item
     if (this.#closed || !this.#ready) throw Error('Agent instance is unavailable')
     if (Object.hasOwn(modelMethods,method)) {
-      const expand=this.#expand(item)
-      const settings=Object.fromEntries((modelMethods[method].settingsKeys ?? [])
-        .filter(key=>Object.hasOwn(this.settings,key)).map(key=>[key,expand(this.settings[key])]))
+      const settings=modelMethods[method].settingsKeys ? this.#modelSettings() : undefined
       return this.services.modelCall(method,data,settings)
+    }
+    if (method==='agent.session.model.get' || method==='agent.session.model.set') {
+      const session=sessionName(data?.session)
+      this.#checkAvailable(session)
+      if (!this.queue.has(session)) throw Error('Agent session does not exist')
+      if (method==='agent.session.model.get') return this.queue.sessionModel(session)
+      const {session:_,...selection}=data
+      return this.#setSessionModel(session,selection)
     }
     if (method==='agent.session.list') return {sessions:this.queue.sessions()}
     if (method==='agent.session.deleteAll') {
@@ -451,6 +472,22 @@ export class CodexInstance {
     try { this.#enqueue({id:item.id,item:input,role:'call',deadline,run:trigger.run}) }
     catch (error) { this.#calls.delete(item.id); throw error }
     return pending.promise
+  }
+
+  async #setSessionModel(session,selection) {
+    const pending=(this.#sessionModelWrites.get(session) ?? Promise.resolve()).catch(()=>{}).then(async()=>{
+      const select=await this.services.sessionSelection(selection)
+      this.#checkAvailable(session)
+      const {previous,current,changed}=select(this.queue.sessionModel(session))
+      if (changed.length) {
+        this.queue.setSessionModel(session,current)
+        this.services.emit('agent.session.model.updated',{session,previous,current,changed})
+      }
+      return current
+    })
+    this.#sessionModelWrites.set(session,pending)
+    try { return await pending }
+    finally { if (this.#sessionModelWrites.get(session)===pending) this.#sessionModelWrites.delete(session) }
   }
 
   cancel(id) {

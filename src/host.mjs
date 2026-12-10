@@ -418,8 +418,8 @@ export class Worker {
       }
       const model = handler?.model ?? settings.model
       const effort = handler?.effort ?? settings.effort
-      const executionModel = () => this.persistent && this.models
-        ? this.models.snapshot(this.job.appId,settings) : {model,effort}
+      const executionModel = this.sessionModel ?? (() => this.persistent && this.models
+        ? this.models.snapshot(this.job.appId,settings) : {model,effort})
       let instructions = handler?.instructions ?? settings.instructions ?? settings.developerInstructions
       const appCwd = handler?.cwd ?? settings.cwd
       if (typeof appCwd === 'string') instructions = [appShellInstructions(appCwd),instructions].filter(Boolean).join('\n\n')
@@ -640,7 +640,7 @@ export class RunnerHost {
     this.emit('instanceStderr',{appId,instanceId,data:String(error.message ?? error).trimEnd()+'\n'})
   }
 
-  #ownedWorker(meta,activeWorkers,session,input,settings,standby=false) {
+  #ownedWorker(meta,activeWorkers,session,input,settings,sessionModel,standby=false) {
     const id=randomUUID()
     const {appId,instanceId,profileId,profileAuthId,profileMcpChain}=meta
     const job={...input,appId,id,instanceId,profileId,profileAuthId,profileMcpChain,
@@ -664,6 +664,7 @@ export class RunnerHost {
         this.emit(event,payload)
       }
     },this.usage,this.models)
+    if (session!==undefined) worker.sessionModel=()=>sessionModel(session)
     if (session!==undefined && !standby)
       worker.subscriptions=params=>this.#instances.get(appId).editSubscriptions(session,params)
     const done=(async()=>{
@@ -713,12 +714,14 @@ export class RunnerHost {
       if (this.#instances.has(appId) || !data.profileId) throw Error('Agent instance requires an assigned profile')
       const queue=await this.instanceServices.openQueue(appId,configuration.settings)
       try {
+        await this.models?.prepare()
         const activeWorkers=new Set()
+        const sessionModel=session=>queue.sessionModel(session)
         const services={...this.instanceServices,activeCount:()=>activeWorkers.size,
-          run:(task,settings)=>this.#ownedWorker(data,activeWorkers,task.session,task.item,settings),
+          run:(task,settings)=>this.#ownedWorker(data,activeWorkers,task.session,task.item,settings,sessionModel),
           readSavedHistory:this.instanceServices.readSavedHistory?.bind(null,appId),
           querySession:async(session,settings)=>{
-            const worker=this.#ownedWorker(data,activeWorkers,session,undefined,settings,true)
+            const worker=this.#ownedWorker(data,activeWorkers,session,undefined,settings,sessionModel,true)
             await worker.ready
             return worker
           },
@@ -726,6 +729,8 @@ export class RunnerHost {
           reportIssue:error=>this.#reportIssue(data,error),
           modelCall:(method,input,settings)=>this.models.call(appId,method,input,settings,
             event=>this.emit('appEvent',{...event,instanceId:data.instanceId})),
+          modelDefaults:settings=>this.models.snapshot(appId,settings),
+          sessionSelection:selection=>this.models.sessionSelection(selection),
           deleteSession:session=>this.instanceServices.deleteSession(appId,session),
           replaceSelectors:(session,selectors)=>this.instanceServices.replaceSelectors ?
             this.instanceServices.replaceSelectors(session,selectors) :

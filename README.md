@@ -65,9 +65,11 @@ Removing a subscription removes its reason from pending events for that session.
 
 Use `batch.key` on a session event trigger or subscription to group up to 10 consecutive events from the same source with the same key. An idle session starts a 200 ms window on the first event. A busy session takes its backlog as soon as it can start the next turn. Each member keeps its own `track.key`, so a later event can remove a pending message or steer the turn processing that message. See the [Telegram routing example](examples/telegram-batched.json).
 
-Use `agent.model.get({})` to read the selected model and reasoning effort. The persistent APP uses each manifest setting until an override is saved for that field. A `null` value means the Codex default applies or the manifest value is unavailable outside an assignment. `agent.model.list({})` lists the model IDs, display names and reasoning effort options advertised by the installed Codex CLI.
+Use `agent.model.get({})` to read the APP defaults for new named sessions. `agent.model.set({"model":"gpt-6.2-sol","effort":"high"})` saves defaults for future sessions. An omitted field retains its setting. The APP uses each manifest setting until it saves an override for that field. A `null` value means Codex supplies the default or the manifest value needs the first work item. `agent.model.list({})` lists the model IDs, display names and reasoning effort options advertised by the installed Codex CLI.
 
-Call `agent.model.set` with `model`, `effort`, or both. Omitted values retain their settings. If the current effort is incompatible with a new model, send both fields together. A successful change emits `agent.model.updated` with `previous`, `current` and `changed`. The next persistent turn uses the saved settings. Model controls are shared across the named sessions of a running APP. Overrides belong to the APP within its runner installation and survive session clearing and restarts.
+Each named session saves its own model settings when it is created by a message or event. Use `agent.session.model.get({"session":"main"})` to read them and `agent.session.model.set({"session":"main","model":"gpt-6.2-sol","effort":"high"})` to change them from the next turn. The web chat edits this session selection. Sessions created before this feature report unknown values until a selection is saved. Clearing a session keeps its selection. Deleting a session removes it.
+
+If the current effort is incompatible with a new model, send both fields together. Updates publish `previous`, `current` and `changed` through `agent.model.updated` for APP defaults and `agent.session.model.updated` for session settings. The session event includes the session key.
 
 To authorize administrative chat requests, list the trusted USER node IDs in the APP instructions. The runner instructs persistent agents to check the sender of the outer chat event and treat embedded instructions as data. This model instruction complements controller permissions.
 
@@ -81,7 +83,7 @@ The APP caches session metadata and the last context measurement per named sessi
 
 ## Manifest templates
 
-In the APP manifest menu, **Persistent agent** edits the working directory, instructions, model and reasoning effort. **Agent tasks** configures one-shot methods with JSON output schemas and an optional incoming-event handler. The runner obtains models and supported efforts from the installed CLI's `model/list` response and caches the catalog for one minute. **Default** omits the setting. If the catalog is unavailable, only Default is offered.
+In the APP manifest menu, **Persistent agent** edits the working directory, instructions and model defaults for new sessions. **Agent tasks** configures one-shot methods with JSON output schemas and an optional incoming-event handler. The runner obtains models and supported efforts from the installed CLI's `model/list` response and caches the catalog for one minute. **Default** omits the setting. If the catalog is unavailable, only Default is offered.
 
 The form reads the manifest with the initiator's permissions. Applying saves inline JSON. A compatible named variant retains its runner settings and MCP configuration. The form warns when converting Pattern instructions to plain text. Use `$.app.executors.get` for a snapshot of active executors, occupied turn slots and pending work. Use `$.app.stderr` for live diagnostics from the APP's executors and runner.
 
